@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { formatRM, parseRMToSen, senToInput } from "../lib/money";
 
 export type Product = {
@@ -6,8 +6,42 @@ export type Product = {
   name: string;
   price_sen: number;
   jars_per_batch: number;
+  image_data?: string;
   is_active: number;
 };
+
+/**
+ * Resizes an uploaded image file to max 480px and compresses to JPEG (~25KB)
+ * so it stores cleanly in D1 without extra storage setup.
+ */
+function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read image file"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file"));
+      img.onload = () => {
+        const maxSide = 480;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          reject(new Error("Canvas not supported"));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 export function ProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -20,6 +54,7 @@ export function ProductsPage() {
   const [name, setName] = useState("");
   const [priceRM, setPriceRM] = useState("");
   const [jarsPerBatch, setJarsPerBatch] = useState("15");
+  const [imageData, setImageData] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -47,6 +82,7 @@ export function ProductsPage() {
     setName("");
     setPriceRM("");
     setJarsPerBatch("15");
+    setImageData("");
     setFormError(null);
   }
 
@@ -55,7 +91,20 @@ export function ProductsPage() {
     setName(p.name);
     setPriceRM(senToInput(p.price_sen));
     setJarsPerBatch(String(p.jars_per_batch));
+    setImageData(p.image_data ?? "");
     setFormError(null);
+  }
+
+  async function handlePhotoChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFormError(null);
+    try {
+      const compressed = await compressImageFile(file);
+      setImageData(compressed);
+    } catch (err: unknown) {
+      setFormError(err instanceof Error ? err.message : "Could not process image");
+    }
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -85,6 +134,7 @@ export function ProductsPage() {
           name: name.trim(),
           price_sen: priceSen,
           jars_per_batch: jars,
+          image_data: imageData,
         }),
       });
       const data = (await res.json()) as { error?: string };
@@ -161,6 +211,27 @@ export function ProductsPage() {
               />
             </label>
           </div>
+
+          <label className="field">
+            <span>Product photo (shown on Ready-stock cards, optional)</span>
+            <input type="file" accept="image/*" onChange={(e) => void handlePhotoChange(e)} />
+          </label>
+          {imageData && (
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <img
+                src={imageData}
+                alt="Preview"
+                style={{ width: 64, height: 64, objectFit: "cover", borderRadius: 8, border: "1px solid var(--border)" }}
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => setImageData("")}
+              >
+                Remove photo
+              </button>
+            </div>
+          )}
 
           {formError && <p className="inline-error">{formError}</p>}
 

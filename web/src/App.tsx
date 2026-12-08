@@ -4,34 +4,31 @@ import { IngredientsPage } from "./components/IngredientsPage";
 import { OrdersPage } from "./components/OrdersPage";
 import { ProductionPage } from "./components/ProductionPage";
 import { ProductsPage } from "./components/ProductsPage";
+import { ReadyStockPage } from "./components/ReadyStockPage";
 import { RecipesPage } from "./components/RecipesPage";
-import { StockPage } from "./components/StockPage";
 
 type RouteKey =
   | "dashboard"
-  | "orders_all"
-  | "orders_customer"
-  | "orders_event"
-  | "orders_showroom"
+  | "orders"
+  | "ready_stock"
   | "prod_batches"
-  | "prod_stock"
   | "costs_ingredients"
   | "costs_recipes"
   | "catalog_products"
   | "catalog_customers";
 
-type MobileTab = "dashboard" | "orders" | "production" | "costs" | "catalog";
+type MobileTab = "orders" | "ready_stock" | "production" | "costs" | "catalog";
 
 function mobileTabOf(route: RouteKey): MobileTab {
-  if (route === "dashboard") return "dashboard";
-  if (route.startsWith("orders_")) return "orders";
-  if (route.startsWith("prod_")) return "production";
+  if (route === "orders") return "orders";
+  if (route === "ready_stock") return "ready_stock";
+  if (route === "prod_batches") return "production";
   if (route.startsWith("costs_")) return "costs";
   return "catalog";
 }
 
 export function App() {
-  const [route, setRoute] = useState<RouteKey>("orders_all");
+  const [route, setRoute] = useState<RouteKey>("orders");
   const [email, setEmail] = useState<string | null>(null);
   const [dbOk, setDbOk] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,14 +66,10 @@ export function App() {
     }
 
     switch (route) {
-      case "orders_all":
-        return <OrdersPage key="all" initialChannel="all" />;
-      case "orders_customer":
-        return <OrdersPage key="customer" initialChannel="customer" />;
-      case "orders_event":
-        return <OrdersPage key="event" initialChannel="event" />;
-      case "orders_showroom":
-        return <OrdersPage key="showroom" initialChannel="showroom" />;
+      case "orders":
+        return <OrdersPage />;
+      case "ready_stock":
+        return <ReadyStockPage />;
       case "prod_batches":
         return (
           <div className="stack">
@@ -87,18 +80,6 @@ export function App() {
               </div>
             </div>
             <ProductionPage />
-          </div>
-        );
-      case "prod_stock":
-        return (
-          <div className="stack">
-            <div className="portal-header">
-              <div>
-                <p className="portal-eyebrow">Production</p>
-                <h2 className="portal-title">Finished Goods Stock</h2>
-              </div>
-            </div>
-            <StockPage />
           </div>
         );
       case "costs_ingredients":
@@ -160,7 +141,8 @@ export function App() {
             </div>
             <section className="card">
               <p className="muted">
-                Monthly profit, cost analysis, and Power BI Excel export will be built in Phases 7–9.
+                Monthly profit, cost analysis, and Power BI Excel export will be built in the next
+                steps.
               </p>
             </section>
           </div>
@@ -193,34 +175,20 @@ export function App() {
             Dashboard
           </button>
 
-          <span className="side-group-label">Orders</span>
           <button
             type="button"
-            className={`side-btn ${route === "orders_all" ? "side-btn-active" : ""}`}
-            onClick={() => setRoute("orders_all")}
+            className={`side-btn ${route === "orders" ? "side-btn-active" : ""}`}
+            onClick={() => setRoute("orders")}
           >
-            All Orders
+            Orders
           </button>
+
           <button
             type="button"
-            className={`side-btn ${route === "orders_customer" ? "side-btn-active" : ""}`}
-            onClick={() => setRoute("orders_customer")}
+            className={`side-btn ${route === "ready_stock" ? "side-btn-active" : ""}`}
+            onClick={() => setRoute("ready_stock")}
           >
-            Customer Orders
-          </button>
-          <button
-            type="button"
-            className={`side-btn ${route === "orders_event" ? "side-btn-active" : ""}`}
-            onClick={() => setRoute("orders_event")}
-          >
-            Events / Bazaar
-          </button>
-          <button
-            type="button"
-            className={`side-btn ${route === "orders_showroom" ? "side-btn-active" : ""}`}
-            onClick={() => setRoute("orders_showroom")}
-          >
-            Showroom Top-up
+            Ready-stock
           </button>
 
           <span className="side-group-label">Production</span>
@@ -230,13 +198,6 @@ export function App() {
             onClick={() => setRoute("prod_batches")}
           >
             Production Batches
-          </button>
-          <button
-            type="button"
-            className={`side-btn ${route === "prod_stock" ? "side-btn-active" : ""}`}
-            onClick={() => setRoute("prod_stock")}
-          >
-            Finished Goods Stock
           </button>
 
           <span className="side-group-label">Costs</span>
@@ -291,8 +252,8 @@ export function App() {
         <nav className="bottom-nav" aria-label="Main navigation">
           {(
             [
-              { id: "dashboard", label: "Dashboard", defaultRoute: "dashboard" },
-              { id: "orders", label: "Orders", defaultRoute: "orders_all" },
+              { id: "orders", label: "Orders", defaultRoute: "orders" },
+              { id: "ready_stock", label: "Ready-stock", defaultRoute: "ready_stock" },
               { id: "production", label: "Production", defaultRoute: "prod_batches" },
               { id: "costs", label: "Costs", defaultRoute: "costs_ingredients" },
               { id: "catalog", label: "Catalog", defaultRoute: "catalog_products" },

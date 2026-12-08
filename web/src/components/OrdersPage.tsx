@@ -7,6 +7,7 @@ type OrderChannel = "customer" | "event" | "showroom";
 type OrderStatus = "new" | "in_progress" | "ready" | "completed" | "cancelled";
 type Fulfilment = "pickup" | "delivery";
 type PaymentStatus = "unpaid" | "deposit" | "paid";
+type StockSource = "ready_stock" | "new_batch";
 type PageView = "list" | "new" | "detail";
 type CustomerMode = "new" | "existing";
 type DateMode = "all" | "day" | "week";
@@ -19,6 +20,12 @@ type OrderItem = {
   qty: number;
   unit_price_sen: number;
   dough_batches_suggested: number;
+  stock_source: StockSource;
+  qty_from_ready_stock: number;
+  qty_to_bake: number;
+  batches_to_bake: number;
+  actual_bottles_produced: number | null;
+  excess_to_ready_stock: number;
   qty_sold: number | null;
   qty_tester: number;
   qty_returned: number;
@@ -62,17 +69,23 @@ type Order = {
   payments?: Payment[];
 };
 
+type StockBalance = {
+  product_id: number;
+  stock_qty: number;
+};
+
 type DraftLine = {
   key: number;
   product_id: string;
   qty: string;
   unit_price_rm: string;
+  stock_source: StockSource;
 };
 
 const CHANNEL_LABELS: Record<OrderChannel, string> = {
   customer: "Customer",
   event: "Event / Bazaar",
-  showroom: "Showroom",
+  showroom: "Ready-stock",
 };
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
@@ -106,18 +119,16 @@ function formatDayTabLabel(dateStr: string, index: number): string {
   });
 }
 
-export function OrdersPage({
-  initialChannel = "all",
-}: {
-  initialChannel?: "all" | OrderChannel;
-}) {
+export function OrdersPage() {
   const [view, setView] = useState<PageView>("list");
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [stockByProduct, setStockByProduct] = useState<Map<number, number>>(new Map());
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [stockWarnings, setStockWarnings] = useState<string[]>([]);
+  const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
   // Date strip & Filters
   const dayTabs = useMemo(() => {
@@ -129,16 +140,14 @@ export function OrdersPage({
 
   const [dateMode, setDateMode] = useState<DateMode>("all");
   const [selectedDay, setSelectedDay] = useState<string>(() => offsetDateMY(0));
-  const [channelFilter, setChannelFilter] = useState<string>(initialChannel);
+  const [channelFilter, setChannelFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [paymentFilter, setPaymentFilter] = useState<string>("all");
   const [productFilter, setProductFilter] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
 
   // New Order form state
-  const [newChannel, setNewChannel] = useState<OrderChannel>(
-    initialChannel === "all" ? "customer" : initialChannel,
-  );
+  const [newChannel, setNewChannel] = useState<OrderChannel>("customer");
   const [eventTitle, setEventTitle] = useState("");
   const [customerMode, setCustomerMode] = useState<CustomerMode>("new");
   const [customerId, setCustomerId] = useState("");
@@ -154,17 +163,21 @@ export function OrdersPage({
   const [deliveryCostRM, setDeliveryCostRM] = useState("0.00");
   const [note, setNote] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([
-    { key: 1, product_id: "", qty: "1", unit_price_rm: "" },
+    { key: 1, product_id: "", qty: "1", unit_price_rm: "", stock_source: "new_batch" },
   ]);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Detail & Settlement state
+  // Detail, End-of-Day Output & Event Settlement state
   const [detailOrder, setDetailOrder] = useState<Order | null>(null);
   const [payAmountRM, setPayAmountRM] = useState("");
   const [payDate, setPayDate] = useState(() => offsetDateMY(0));
   const [payNote, setPayNote] = useState("");
   const [payError, setPayError] = useState<string | null>(null);
+
+  const [outputInputs, setOutputInputs] = useState<Record<number, string>>({});
+  const [outputDate, setOutputDate] = useState(() => offsetDateMY(0));
+  const [outputError, setOutputError] = useState<string | null>(null);
 
   const [settleInputs, setSettleInputs] = useState<
     Record<number, { sold: string; tester: string }>
@@ -180,9 +193,10 @@ export function OrdersPage({
   }, [products]);
 
   async function loadMasterData() {
-    const [pRes, cRes] = await Promise.all([
+    const [pRes, cRes, sRes] = await Promise.all([
       fetch("/api/products?active_only=1"),
       fetch("/api/customers"),
+      fetch("/api/stock"),
     ]);
     if (pRes.ok) {
       const pData = (await pRes.json()) as { products: Product[] };
@@ -191,6 +205,12 @@ export function OrdersPage({
     if (cRes.ok) {
       const cData = (await cRes.json()) as { customers: Customer[] };
       setCustomers(cData.customers);
+    }
+    if (sRes.ok) {
+      const sData = (await sRes.json()) as { stock: StockBalance[] };
+      const map = new Map<number, number>();
+      for (const s of sData.stock) map.set(s.product_id, s.stock_qty);
+      setStockByProduct(map);
     }
   }
 
@@ -223,7 +243,11 @@ export function OrdersPage({
     }
   }
 
-  async function openOrderDetail(id: number, incomingWarnings: string[] = []) {
+  async function openOrderDetail(
+    id: number,
+    incomingWarnings: string[] = [],
+    notice: string | null = null,
+  ) {
     const res = await fetch(`/api/orders/${id}`);
     if (!res.ok) {
       setError("Failed to load order details.");
@@ -233,18 +257,25 @@ export function OrdersPage({
     const o = data.order;
     setDetailOrder(o);
     setStockWarnings(incomingWarnings);
+    setSuccessNotice(notice);
     setPayAmountRM(o.balance_sen > 0 ? senToInput(o.balance_sen) : "");
     setPayDate(offsetDateMY(0));
     setPayNote("");
     setPayError(null);
+    setOutputError(null);
+    setOutputDate(offsetDateMY(0));
     setSettleError(null);
     setSettleDate(offsetDateMY(0));
     setSettleRecordPay(true);
 
+    const initOut: Record<number, string> = {};
     const initSettle: Record<number, { sold: string; tester: string }> = {};
     for (const it of o.items) {
+      const expected = it.batches_to_bake * it.jars_per_batch;
+      initOut[it.id] = String(expected > 0 ? expected : it.qty);
       initSettle[it.id] = { sold: String(it.qty), tester: "0" };
     }
+    setOutputInputs(initOut);
     setSettleInputs(initSettle);
     setView("detail");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -262,10 +293,12 @@ export function OrdersPage({
     return () => clearTimeout(timer);
   }, [channelFilter, statusFilter, paymentFilter, productFilter, dateMode, selectedDay, search, view]);
 
-  function openNewOrderPage(defaultCh?: OrderChannel) {
-    const ch = defaultCh ?? (channelFilter !== "all" ? (channelFilter as OrderChannel) : "customer");
+  async function openNewOrderPage() {
+    await loadMasterData();
+    const ch: OrderChannel =
+      channelFilter !== "all" ? (channelFilter as OrderChannel) : "customer";
     setNewChannel(ch);
-    setEventTitle(ch === "showroom" ? "Showroom" : "");
+    setEventTitle(ch === "showroom" ? "Ready-stock" : "");
 
     const savedNormals = customers.filter((c) => c.is_walk_in === 0);
     const walkIn = customers.find((c) => c.is_walk_in === 1);
@@ -286,12 +319,14 @@ export function OrdersPage({
     setNote("");
 
     const firstProd = products[0];
+    const firstAvail = firstProd ? Math.max(0, stockByProduct.get(firstProd.id) ?? 0) : 0;
     setLines([
       {
         key: Date.now(),
         product_id: firstProd ? String(firstProd.id) : "",
         qty: "1",
         unit_price_rm: firstProd ? senToInput(firstProd.price_sen) : "",
+        stock_source: ch !== "showroom" && firstAvail > 0 ? "ready_stock" : "new_batch",
       },
     ]);
     setFormError(null);
@@ -306,7 +341,11 @@ export function OrdersPage({
         const next = { ...l, ...patch };
         if (patch.product_id !== undefined) {
           const prod = productMap.get(Number(patch.product_id));
-          if (prod) next.unit_price_rm = senToInput(prod.price_sen);
+          if (prod) {
+            next.unit_price_rm = senToInput(prod.price_sen);
+            const avail = Math.max(0, stockByProduct.get(prod.id) ?? 0);
+            next.stock_source = newChannel !== "showroom" && avail > 0 ? "ready_stock" : "new_batch";
+          }
         }
         return next;
       }),
@@ -315,6 +354,7 @@ export function OrdersPage({
 
   function addLine() {
     const firstProd = products[0];
+    const avail = firstProd ? Math.max(0, stockByProduct.get(firstProd.id) ?? 0) : 0;
     setLines((prev) => [
       ...prev,
       {
@@ -322,6 +362,7 @@ export function OrdersPage({
         product_id: firstProd ? String(firstProd.id) : "",
         qty: "1",
         unit_price_rm: firstProd ? senToInput(firstProd.price_sen) : "",
+        stock_source: newChannel !== "showroom" && avail > 0 ? "ready_stock" : "new_batch",
       },
     ]);
   }
@@ -351,7 +392,7 @@ export function OrdersPage({
     setFormError(null);
 
     const payload: Record<string, unknown> = {
-      channel: newChannel,
+      channel: newChannel === "showroom" ? "ready_stock" : newChannel,
       order_date: orderDate,
       target_date: newChannel === "customer" && fulfilment === "delivery" ? deliveryDate : targetDate,
       fulfilment: newChannel === "customer" ? fulfilment : "pickup",
@@ -365,7 +406,7 @@ export function OrdersPage({
       }
       payload.title = eventTitle.trim();
     } else if (newChannel === "showroom") {
-      payload.title = eventTitle.trim() || "Showroom";
+      payload.title = eventTitle.trim() || "Ready-stock";
     } else {
       if (customerMode === "new") {
         if (!newCustomerName.trim()) {
@@ -386,7 +427,12 @@ export function OrdersPage({
       }
     }
 
-    const parsedItems: { product_id: number; qty: number; unit_price_sen: number }[] = [];
+    const parsedItems: {
+      product_id: number;
+      qty: number;
+      unit_price_sen: number;
+      stock_source: StockSource;
+    }[] = [];
     for (const l of lines) {
       const pid = Number(l.product_id);
       const qty = Number(l.qty);
@@ -403,7 +449,12 @@ export function OrdersPage({
         setFormError("Enter a valid unit price.");
         return;
       }
-      parsedItems.push({ product_id: pid, qty, unit_price_sen: priceSen });
+      parsedItems.push({
+        product_id: pid,
+        qty,
+        unit_price_sen: priceSen,
+        stock_source: newChannel === "showroom" ? "new_batch" : l.stock_source,
+      });
     }
     payload.items = parsedItems;
 
@@ -445,7 +496,7 @@ export function OrdersPage({
   async function handleStatusChange(orderId: number, status: OrderStatus) {
     if (
       status === "cancelled" &&
-      !window.confirm("Cancel this order? Cancelled orders cannot be reopened.")
+      !window.confirm("Cancel this order? Any jars reserved from Ready-stock will be returned.")
     ) {
       return;
     }
@@ -459,7 +510,50 @@ export function OrdersPage({
       setError(data.error ?? "Failed to update status.");
       return;
     }
+    await loadMasterData();
     await openOrderDetail(orderId, data.warnings ?? []);
+  }
+
+  async function handleRecordOutput(e: FormEvent) {
+    e.preventDefault();
+    if (!detailOrder) return;
+    setOutputError(null);
+
+    const itemsToRecord = detailOrder.items.filter(
+      (it) => it.qty_to_bake > 0 && it.actual_bottles_produced === null,
+    );
+    const payloadItems: { order_item_id: number; actual_bottles: number }[] = [];
+    for (const it of itemsToRecord) {
+      const val = Number(outputInputs[it.id]);
+      if (!Number.isInteger(val) || val < 0) {
+        setOutputError(`Enter a valid number of bottles for ${it.product_name}.`);
+        return;
+      }
+      payloadItems.push({ order_item_id: it.id, actual_bottles: val });
+    }
+
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/orders/${detailOrder.id}/record-output`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recorded_at: outputDate, items: payloadItems }),
+      });
+      const data = (await res.json()) as { added_to_ready_stock?: number; error?: string };
+      if (!res.ok) {
+        setOutputError(data.error ?? "Could not record bottles produced.");
+        return;
+      }
+      await loadMasterData();
+      const added = data.added_to_ready_stock ?? 0;
+      const msg =
+        added > 0
+          ? `Recorded! +${added} bottle${added === 1 ? "" : "s"} added to Ready-stock automatically.`
+          : "Actual bottles recorded.";
+      await openOrderDetail(detailOrder.id, [], msg);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function handleRecordPayment(e: FormEvent, orderId: number) {
@@ -529,10 +623,11 @@ export function OrdersPage({
       });
       const data = (await res.json()) as { error?: string; warnings?: string[] };
       if (!res.ok) {
-        setSettleError(data.error ?? "Could not settle order.");
+        setSettleError(data.error ?? "Could not settle event.");
         return;
       }
-      await openOrderDetail(detailOrder.id, data.warnings ?? []);
+      await loadMasterData();
+      await openOrderDetail(detailOrder.id, data.warnings ?? [], "Event settled cleanly.");
     } finally {
       setSaving(false);
     }
@@ -560,8 +655,8 @@ export function OrdersPage({
                   className={`seg-btn ${newChannel === ch ? "seg-btn-active" : ""}`}
                   onClick={() => {
                     setNewChannel(ch);
-                    if (ch === "showroom" && !eventTitle) setEventTitle("Showroom");
-                    if (ch === "event" && eventTitle === "Showroom") setEventTitle("");
+                    if (ch === "showroom" && !eventTitle) setEventTitle("Ready-stock");
+                    if (ch === "event" && eventTitle === "Ready-stock") setEventTitle("");
                   }}
                 >
                   {CHANNEL_LABELS[ch]}
@@ -644,15 +739,22 @@ export function OrdersPage({
             )}
 
             {newChannel === "showroom" && (
-              <label className="field">
-                <span>Showroom label (optional)</span>
-                <input
-                  type="text"
-                  placeholder="Showroom"
-                  value={eventTitle}
-                  onChange={(e) => setEventTitle(e.target.value)}
-                />
-              </label>
+              <div className="stack">
+                <p className="muted">
+                  <strong>Ready-stock batch:</strong> tells kitchen what to bake for your shelf.
+                  Once you record the actual bottles baked, they automatically appear on your{" "}
+                  <strong>Ready-stock</strong> cards (RM0 sales until sold).
+                </p>
+                <label className="field">
+                  <span>Batch label (optional)</span>
+                  <input
+                    type="text"
+                    placeholder="Ready-stock"
+                    value={eventTitle}
+                    onChange={(e) => setEventTitle(e.target.value)}
+                  />
+                </label>
+              </div>
             )}
 
             <div className="row-2">
@@ -670,7 +772,7 @@ export function OrdersPage({
                   {newChannel === "event"
                     ? "Event date"
                     : newChannel === "showroom"
-                      ? "Top-up date"
+                      ? "Bake date"
                       : "Target / Pickup date"}
                 </span>
                 <input
@@ -694,15 +796,18 @@ export function OrdersPage({
             {lines.map((line) => {
               const prod = productMap.get(Number(line.product_id));
               const qtyNum = Number(line.qty);
-              const suggested =
-                prod && Number.isInteger(qtyNum) && qtyNum >= 1
-                  ? Math.ceil(qtyNum / prod.jars_per_batch)
-                  : null;
+              const avail = prod ? Math.max(0, stockByProduct.get(prod.id) ?? 0) : 0;
+              const useReady = newChannel !== "showroom" && line.stock_source === "ready_stock";
+              const fromReady = useReady && Number.isInteger(qtyNum) && qtyNum > 0 ? Math.min(qtyNum, avail) : 0;
+              const toBake = Number.isInteger(qtyNum) && qtyNum > 0 ? qtyNum - fromReady : 0;
+              const batchesNeeded =
+                prod && toBake > 0 ? Math.ceil(toBake / prod.jars_per_batch) : 0;
+
               return (
-                <div key={line.key} className="line-box">
+                <div key={line.key} className="line-box stack" style={{ gap: 10 }}>
                   <div className="line-grid">
                     <label className="field">
-                      <span>Product</span>
+                      <span>Product (Ready-stock: {avail} jars)</span>
                       <select
                         value={line.product_id}
                         onChange={(e) => updateLine(line.key, { product_id: e.target.value })}
@@ -710,7 +815,7 @@ export function OrdersPage({
                       >
                         {products.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.name} ({formatRM(p.price_sen)})
+                            {p.name} ({formatRM(p.price_sen)}) — Ready: {Math.max(0, stockByProduct.get(p.id) ?? 0)}
                           </option>
                         ))}
                       </select>
@@ -740,13 +845,41 @@ export function OrdersPage({
                       />
                     </label>
                   </div>
-                  <div className="line-foot">
+
+                  {newChannel !== "showroom" && (
+                    <div className="segmented" role="radiogroup" aria-label="Stock source">
+                      <button
+                        type="button"
+                        className={`seg-btn ${line.stock_source === "ready_stock" ? "seg-btn-active" : ""}`}
+                        onClick={() => updateLine(line.key, { stock_source: "ready_stock" })}
+                      >
+                        Use Ready-stock ({avail} available)
+                      </button>
+                      <button
+                        type="button"
+                        className={`seg-btn ${line.stock_source === "new_batch" ? "seg-btn-active" : ""}`}
+                        onClick={() => updateLine(line.key, { stock_source: "new_batch" })}
+                      >
+                        Create New Batch
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="line-foot" style={{ marginTop: 0 }}>
                     <span className="muted" style={{ fontSize: "0.8rem" }}>
-                      {suggested !== null
-                        ? `Suggested: ${suggested} dough batch${suggested === 1 ? "" : "es"} (${
-                            prod ? suggested * prod.jars_per_batch : 0
-                          } jars)`
-                        : "Select product & quantity"}
+                      {newChannel === "showroom"
+                        ? `Bake ${batchesNeeded} dough batch${batchesNeeded === 1 ? "" : "es"} (${
+                            prod ? batchesNeeded * prod.jars_per_batch : 0
+                          } expected bottles → Ready-stock)`
+                        : useReady
+                          ? toBake === 0
+                            ? `Deducts ${fromReady} jars from Ready-stock immediately (0 to bake).`
+                            : `Deducts ${fromReady} from Ready-stock now + bake ${toBake} jars (${batchesNeeded} dough batch${
+                                batchesNeeded === 1 ? "" : "es"
+                              }).`
+                          : `New batch: ${batchesNeeded} dough batch${
+                              batchesNeeded === 1 ? "" : "es"
+                            } (${prod ? batchesNeeded * prod.jars_per_batch : 0} expected bottles; excess goes to Ready-stock).`}
                     </span>
                     {lines.length > 1 && (
                       <button
@@ -859,9 +992,9 @@ export function OrdersPage({
                   ? "Order Total"
                   : newChannel === "event"
                     ? "Planned Event Value (settled after event)"
-                    : "Shelf Value (settled when sold)"}
+                    : "Ready-stock Restock (RM0 sales until sold)"}
               </span>
-              <strong>{formatRM(draftTotalSen)}</strong>
+              <strong>{newChannel === "showroom" ? "RM0.00" : formatRM(draftTotalSen)}</strong>
             </div>
 
             {formError && <p className="inline-error">{formError}</p>}
@@ -880,10 +1013,17 @@ export function OrdersPage({
     );
   }
 
-  // Dedicated Order Detail & Settlement page
+  // Dedicated Order Detail page (End-of-Day Actual Bottles + Excess to Ready-stock + Event Settlement + Payments)
   if (view === "detail" && detailOrder) {
-    const canSettle =
-      (detailOrder.channel === "event" || detailOrder.channel === "showroom") &&
+    const itemsAwaitingOutput =
+      detailOrder.status !== "cancelled"
+        ? detailOrder.items.filter(
+            (it) => it.qty_to_bake > 0 && it.actual_bottles_produced === null,
+          )
+        : [];
+
+    const canSettleEvent =
+      detailOrder.channel === "event" &&
       detailOrder.status !== "cancelled" &&
       detailOrder.is_settled === 0;
 
@@ -903,6 +1043,15 @@ export function OrdersPage({
           </h2>
         </div>
 
+        {successNotice && (
+          <section
+            className="card"
+            style={{ background: "var(--ok-bg)", color: "var(--ok-text)", borderColor: "#b7e4c7" }}
+          >
+            {successNotice}
+          </section>
+        )}
+
         {stockWarnings.length > 0 && (
           <section className="card card-error">
             <strong>Stock notice:</strong> {stockWarnings.join(" ")}
@@ -918,11 +1067,15 @@ export function OrdersPage({
               <span className={`badge badge-status-${detailOrder.status}`}>
                 {STATUS_LABELS[detailOrder.status]}
               </span>
-              <span className={`badge badge-pay-${detailOrder.payment_status}`}>
-                {PAYMENT_LABELS[detailOrder.payment_status]}
-              </span>
-              {(detailOrder.channel === "event" || detailOrder.channel === "showroom") && (
-                <span className={`badge ${detailOrder.is_settled ? "badge-pay-paid" : "badge-pay-deposit"}`}>
+              {detailOrder.channel !== "showroom" && (
+                <span className={`badge badge-pay-${detailOrder.payment_status}`}>
+                  {PAYMENT_LABELS[detailOrder.payment_status]}
+                </span>
+              )}
+              {detailOrder.channel === "event" && (
+                <span
+                  className={`badge ${detailOrder.is_settled ? "badge-pay-paid" : "badge-pay-deposit"}`}
+                >
                   {detailOrder.is_settled ? `Settled ${detailOrder.settled_at}` : "To settle"}
                 </span>
               )}
@@ -947,38 +1100,55 @@ export function OrdersPage({
               </select>
             </label>
             <div className="muted" style={{ fontSize: "0.84rem" }}>
-              <div>Target date: <strong>{detailOrder.target_date}</strong></div>
+              <div>
+                Target date: <strong>{detailOrder.target_date}</strong>
+              </div>
               {detailOrder.customer_phone && <div>Phone: {detailOrder.customer_phone}</div>}
               {detailOrder.note && <div>Note: {detailOrder.note}</div>}
             </div>
           </div>
 
           <div className="sub-box">
-            <strong style={{ fontSize: "0.82rem" }}>Items & Dough Batches</strong>
+            <strong style={{ fontSize: "0.82rem" }}>Items & Stock Breakdown</strong>
             <ul className="mini-list">
               {detailOrder.items.map((it) => (
-                <li key={it.id}>
-                  <span>
+                <li key={it.id} style={{ alignItems: "flex-start" }}>
+                  <div>
                     <strong>{it.product_name}</strong> — {it.qty} jars @ {formatRM(it.unit_price_sen)}
-                    {" · "}
-                    <em>
-                      {it.dough_batches_suggested} dough batch
-                      {it.dough_batches_suggested === 1 ? "" : "es"}
-                    </em>
-                    {detailOrder.is_settled === 1 && (
-                      <>
-                        {" · "}
-                        <strong>Sold {it.qty_sold ?? 0}</strong>
-                        {it.qty_tester > 0 ? `, Tester ${it.qty_tester}` : ""}
-                        {it.qty_returned > 0 ? `, Returned ${it.qty_returned}` : ""}
-                      </>
-                    )}
-                  </span>
+                    <div className="muted" style={{ fontSize: "0.78rem" }}>
+                      {detailOrder.channel === "showroom"
+                        ? `Restock batch: ${it.batches_to_bake} dough batch${it.batches_to_bake === 1 ? "" : "es"}`
+                        : it.qty_from_ready_stock > 0 && it.qty_to_bake === 0
+                          ? `All ${it.qty_from_ready_stock} jars taken from Ready-stock`
+                          : it.qty_from_ready_stock > 0
+                            ? `${it.qty_from_ready_stock} from Ready-stock + ${it.qty_to_bake} to bake (${it.batches_to_bake} dough batch${it.batches_to_bake === 1 ? "" : "es"})`
+                            : `New batch: ${it.batches_to_bake} dough batch${it.batches_to_bake === 1 ? "" : "es"}`}
+                      {it.actual_bottles_produced !== null && (
+                        <>
+                          {" · "}
+                          <strong>Actual baked: {it.actual_bottles_produced}</strong>
+                          {it.excess_to_ready_stock > 0
+                            ? ` (+${it.excess_to_ready_stock} → Ready-stock)`
+                            : ""}
+                        </>
+                      )}
+                      {detailOrder.is_settled === 1 && (
+                        <>
+                          {" · "}
+                          <strong>Sold {it.qty_sold ?? 0}</strong>
+                          {it.qty_tester > 0 ? `, Tester ${it.qty_tester}` : ""}
+                          {it.qty_returned > 0 ? `, Returned ${it.qty_returned}` : ""}
+                        </>
+                      )}
+                    </div>
+                  </div>
                   <strong>
-                    {formatRM(
-                      (detailOrder.is_settled === 1 ? (it.qty_sold ?? 0) : it.qty) *
-                        it.unit_price_sen,
-                    )}
+                    {detailOrder.channel === "showroom"
+                      ? "Restock"
+                      : formatRM(
+                          (detailOrder.is_settled === 1 ? (it.qty_sold ?? 0) : it.qty) *
+                            it.unit_price_sen,
+                        )}
                   </strong>
                 </li>
               ))}
@@ -987,7 +1157,8 @@ export function OrdersPage({
                   <span>
                     Delivery ({detailOrder.delivery_date}
                     {detailOrder.delivery_time ? ` ${detailOrder.delivery_time}` : ""}) —{" "}
-                    {detailOrder.address} · <em>Real cost: {formatRM(detailOrder.delivery_cost_sen)}</em>
+                    {detailOrder.address} ·{" "}
+                    <em>Real cost: {formatRM(detailOrder.delivery_cost_sen)}</em>
                   </span>
                   <strong>{formatRM(detailOrder.delivery_charge_sen)}</strong>
                 </li>
@@ -996,16 +1167,83 @@ export function OrdersPage({
           </div>
         </section>
 
-        {canSettle && (
+        {/* End-of-Day: Record Actual Bottles Produced -> Excess automatically goes to Ready-stock */}
+        {itemsAwaitingOutput.length > 0 && (
           <section className="card stack">
             <div>
-              <h2 style={{ marginBottom: 4 }}>
-                Settle {detailOrder.channel === "event" ? "Event / Bazaar" : "Showroom Top-up"}
-              </h2>
+              <h2 style={{ marginBottom: 4 }}>End-of-Day: Record Actual Bottles Produced</h2>
+              <p className="muted">
+                {detailOrder.channel === "showroom"
+                  ? "Enter how many bottles actually came out of the oven. All bottles will be added straight onto your Ready-stock cards."
+                  : "Enter how many bottles actually came out of the oven. Any excess bottles above this order automatically go into Ready-stock."}
+              </p>
+            </div>
+
+            <form className="form" onSubmit={handleRecordOutput}>
+              {itemsAwaitingOutput.map((it) => {
+                const actualNum = Number(outputInputs[it.id] || 0);
+                const toReady =
+                  detailOrder.channel === "showroom"
+                    ? Math.max(0, actualNum)
+                    : Math.max(0, actualNum - it.qty_to_bake);
+                return (
+                  <div key={it.id} className="line-box">
+                    <div className="section-head" style={{ marginBottom: 8 }}>
+                      <strong>
+                        {it.product_name} ({it.batches_to_bake} dough batch
+                        {it.batches_to_bake === 1 ? "" : "es"} · need {it.qty_to_bake} jars)
+                      </strong>
+                      <span className="badge badge-accent">
+                        +{toReady} → Ready-stock
+                      </span>
+                    </div>
+                    <label className="field">
+                      <span>Actual bottles produced</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        required
+                        value={outputInputs[it.id] ?? ""}
+                        onChange={(e) =>
+                          setOutputInputs((prev) => ({ ...prev, [it.id]: e.target.value }))
+                        }
+                      />
+                    </label>
+                  </div>
+                );
+              })}
+
+              <label className="field">
+                <span>Date</span>
+                <input
+                  type="date"
+                  required
+                  value={outputDate}
+                  onChange={(e) => setOutputDate(e.target.value)}
+                />
+              </label>
+
+              {outputError && <p className="inline-error">{outputError}</p>}
+
+              <div className="actions">
+                <button type="submit" className="btn btn-primary" disabled={saving}>
+                  {saving ? "Saving..." : "Save Actual Bottles"}
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
+
+        {/* Settle Event / Bazaar */}
+        {canSettleEvent && (
+          <section className="card stack">
+            <div>
+              <h2 style={{ marginBottom: 4 }}>Settle Event / Bazaar</h2>
               <p className="muted">
                 Enter how many jars were <strong>Sold</strong> and used as{" "}
-                <strong>Tester bottles</strong>. Any leftover jars automatically return to
-                finished-goods stock.
+                <strong>Tester bottles</strong>. Any unsold jars automatically return to
+                Ready-stock.
               </p>
             </div>
 
@@ -1021,7 +1259,7 @@ export function OrdersPage({
                       <strong>
                         {it.product_name} ({it.qty} packed @ {formatRM(it.unit_price_sen)})
                       </strong>
-                      <span className="badge badge-accent">Returned to stock: {returned}</span>
+                      <span className="badge badge-accent">Returned to Ready-stock: {returned}</span>
                     </div>
                     <div className="row-2">
                       <label className="field">
@@ -1099,74 +1337,78 @@ export function OrdersPage({
           </section>
         )}
 
-        <section className="card stack">
-          <div className="section-head" style={{ marginBottom: 0 }}>
-            <h2>
-              Payments ({formatRM(detailOrder.total_paid_sen)} / {formatRM(detailOrder.total_sen)})
-            </h2>
-            <span className="muted">Balance: {formatRM(detailOrder.balance_sen)}</span>
-          </div>
+        {/* Payments (Customer & Event orders only) */}
+        {detailOrder.channel !== "showroom" && (
+          <section className="card stack">
+            <div className="section-head" style={{ marginBottom: 0 }}>
+              <h2>
+                Payments ({formatRM(detailOrder.total_paid_sen)} /{" "}
+                {formatRM(detailOrder.total_sen)})
+              </h2>
+              <span className="muted">Balance: {formatRM(detailOrder.balance_sen)}</span>
+            </div>
 
-          {detailOrder.payments && detailOrder.payments.length > 0 ? (
-            <ul className="mini-list">
-              {detailOrder.payments.map((p) => (
-                <li key={p.id}>
-                  <span>
-                    {p.paid_at} · <strong>{formatRM(p.amount_sen)}</strong>
-                    {p.note ? ` (${p.note})` : ""}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    onClick={() => void handleDeletePayment(detailOrder.id, p.id)}
-                  >
-                    Delete
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="muted">No payments recorded yet.</p>
-          )}
+            {detailOrder.payments && detailOrder.payments.length > 0 ? (
+              <ul className="mini-list">
+                {detailOrder.payments.map((p) => (
+                  <li key={p.id}>
+                    <span>
+                      {p.paid_at} · <strong>{formatRM(p.amount_sen)}</strong>
+                      {p.note ? ` (${p.note})` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-danger"
+                      onClick={() => void handleDeletePayment(detailOrder.id, p.id)}
+                    >
+                      Delete
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">No payments recorded yet.</p>
+            )}
 
-          {detailOrder.status !== "cancelled" && detailOrder.balance_sen > 0 && (
-            <form
-              className="pay-form"
-              onSubmit={(e) => void handleRecordPayment(e, detailOrder.id)}
-            >
-              <input
-                type="number"
-                min="0.01"
-                step="0.01"
-                required
-                placeholder="Amount (RM)"
-                value={payAmountRM}
-                onChange={(e) => setPayAmountRM(e.target.value)}
-              />
-              <input
-                type="date"
-                required
-                value={payDate}
-                onChange={(e) => setPayDate(e.target.value)}
-              />
-              <input
-                type="text"
-                placeholder="Note (e.g. Deposit)"
-                value={payNote}
-                onChange={(e) => setPayNote(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary btn-sm">
-                Record Payment
-              </button>
-            </form>
-          )}
-          {payError && <p className="inline-error">{payError}</p>}
-        </section>
+            {detailOrder.status !== "cancelled" && detailOrder.balance_sen > 0 && (
+              <form
+                className="pay-form"
+                onSubmit={(e) => void handleRecordPayment(e, detailOrder.id)}
+              >
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  placeholder="Amount (RM)"
+                  value={payAmountRM}
+                  onChange={(e) => setPayAmountRM(e.target.value)}
+                />
+                <input
+                  type="date"
+                  required
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
+                />
+                <input
+                  type="text"
+                  placeholder="Note (e.g. Deposit)"
+                  value={payNote}
+                  onChange={(e) => setPayNote(e.target.value)}
+                />
+                <button type="submit" className="btn btn-primary btn-sm">
+                  Record Payment
+                </button>
+              </form>
+            )}
+            {payError && <p className="inline-error">{payError}</p>}
+          </section>
+        )}
       </div>
     );
   }
 
-  // Main List View — Factory Portal Layout in Light Blue & Minimalist
+  // Main List View — Single Orders Screen with Filters
   const totalJars = orders
     .filter((o) => o.status !== "cancelled")
     .reduce((sum, o) => sum + o.items.reduce((s, it) => s + it.qty, 0), 0);
@@ -1175,39 +1417,30 @@ export function OrdersPage({
     .filter(
       (o) =>
         o.status !== "cancelled" &&
+        o.channel !== "showroom" &&
         (o.channel === "customer" || o.is_settled === 1),
     )
     .reduce((sum, o) => sum + o.balance_sen, 0);
-  const toSettleCount = orders.filter(
+  const toBakeCount = orders.filter(
     (o) =>
-      (o.channel === "event" || o.channel === "showroom") &&
       o.status !== "cancelled" &&
-      o.is_settled === 0,
+      o.items.some((it) => it.qty_to_bake > 0 && it.actual_bottles_produced === null),
   ).length;
-
-  const pageTitle =
-    channelFilter === "customer"
-      ? "Customer Orders"
-      : channelFilter === "event"
-        ? "Events / Bazaar"
-        : channelFilter === "showroom"
-          ? "Showroom Top-up"
-          : "Orders";
 
   return (
     <div className="stack">
       <div className="portal-header">
         <div>
           <p className="portal-eyebrow">Orders</p>
-          <h2 className="portal-title">{pageTitle}</h2>
+          <h2 className="portal-title">Orders</h2>
           <p className="portal-sub">
-            Customer WhatsApp orders, pre-planned events, and showroom shelf top-ups.
+            Customer WhatsApp orders, pre-planned events, and Ready-stock restock batches.
           </p>
         </div>
         <button
           type="button"
           className="btn btn-primary"
-          onClick={() => openNewOrderPage()}
+          onClick={() => void openNewOrderPage()}
           disabled={products.length === 0}
         >
           + New Order
@@ -1223,7 +1456,7 @@ export function OrdersPage({
         </section>
       )}
 
-      {/* Date Strip (All | Day | Week + Today | Tomorrow | next 5 days) */}
+      {/* Date Strip */}
       <div className="date-strip-wrap">
         <div className="mode-pills" role="tablist" aria-label="Date range">
           {(
@@ -1270,34 +1503,32 @@ export function OrdersPage({
         <div className="kpi-card">
           <span className="kpi-card-label">Jars Ordered</span>
           <span className="kpi-card-value">{totalJars}</span>
-          <span className="kpi-card-sub">excluding cancelled</span>
+          <span className="kpi-card-sub">{toBakeCount} awaiting oven output</span>
         </div>
         <div className="kpi-card">
           <span className="kpi-card-label">Sales</span>
           <span className="kpi-card-value">{formatRM(totalSalesSen)}</span>
-          <span className="kpi-card-sub">customer & settled</span>
+          <span className="kpi-card-sub">customer & settled events</span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-card-label">Unpaid / To Settle</span>
+          <span className="kpi-card-label">Unpaid Balance</span>
           <span className="kpi-card-value">{formatRM(unpaidBalanceSen)}</span>
-          <span className="kpi-card-sub">
-            {toSettleCount > 0 ? `${toSettleCount} event/showroom to settle` : "all settled"}
-          </span>
+          <span className="kpi-card-sub">outstanding payments</span>
         </div>
       </div>
 
-      {/* 2-Column Workspace: Left Filters + Right Clean Table */}
+      {/* 2-Column Workspace */}
       <div className="portal-workspace">
         <aside className="filter-panel" aria-label="Order filters">
           <h3 className="filter-heading">Filters</h3>
 
           <label className="field">
-            <span>Channel</span>
+            <span>Type</span>
             <select value={channelFilter} onChange={(e) => setChannelFilter(e.target.value)}>
-              <option value="all">All channels</option>
-              <option value="customer">Customer Order</option>
-              <option value="event">Event / Bazaar</option>
-              <option value="showroom">Showroom Top-up</option>
+              <option value="all">All types</option>
+              <option value="customer">Customer Orders</option>
+              <option value="event">Events / Bazaar</option>
+              <option value="showroom">Ready-stock</option>
             </select>
           </label>
 
@@ -1351,7 +1582,11 @@ export function OrdersPage({
             </span>
           </div>
 
-          {error && <p className="inline-error" style={{ margin: 12 }}>{error}</p>}
+          {error && (
+            <p className="inline-error" style={{ margin: 12 }}>
+              {error}
+            </p>
+          )}
 
           {loading ? (
             <p className="muted" style={{ padding: 16 }}>
@@ -1367,7 +1602,7 @@ export function OrdersPage({
                 <thead>
                   <tr>
                     <th>Name</th>
-                    <th>Channel</th>
+                    <th>Type</th>
                     <th>Products</th>
                     <th>Target Date</th>
                     <th className="td-num">Total</th>
@@ -1377,10 +1612,9 @@ export function OrdersPage({
                 </thead>
                 <tbody>
                   {orders.map((o) => {
+                    const isRestock = o.channel === "showroom";
                     const needsSettle =
-                      (o.channel === "event" || o.channel === "showroom") &&
-                      o.status !== "cancelled" &&
-                      o.is_settled === 0;
+                      o.channel === "event" && o.status !== "cancelled" && o.is_settled === 0;
                     return (
                       <tr key={o.id} onClick={() => void openOrderDetail(o.id)}>
                         <td>
@@ -1402,15 +1636,23 @@ export function OrdersPage({
                         </td>
                         <td style={{ whiteSpace: "nowrap" }}>{o.target_date}</td>
                         <td className="td-num">
-                          <strong>{formatRM(o.total_sen)}</strong>
-                          {needsSettle && (
-                            <div className="muted" style={{ fontSize: "0.7rem" }}>
-                              est. until settled
-                            </div>
+                          {isRestock ? (
+                            <span className="muted">—</span>
+                          ) : (
+                            <>
+                              <strong>{formatRM(o.total_sen)}</strong>
+                              {needsSettle && (
+                                <div className="muted" style={{ fontSize: "0.7rem" }}>
+                                  est. until settled
+                                </div>
+                              )}
+                            </>
                           )}
                         </td>
                         <td>
-                          {needsSettle ? (
+                          {isRestock ? (
+                            <span className="badge badge-muted">Restock</span>
+                          ) : needsSettle ? (
                             <span className="badge badge-pay-deposit">To settle</span>
                           ) : (
                             <span className={`badge badge-pay-${o.payment_status}`}>

@@ -7,10 +7,25 @@ export type ProductRow = {
   name: string;
   price_sen: number;
   jars_per_batch: number;
+  image_data: string;
   is_active: number;
   created_at: string;
   updated_at: string;
 };
+
+const MAX_IMAGE_DATA_LEN = 350_000; // ~250KB compressed base64 image
+
+function validateImageData(value: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  if (value === undefined || value === null || value === "") return { ok: true, value: "" };
+  if (typeof value !== "string") return { ok: false, error: "Invalid image data" };
+  if (value.length > MAX_IMAGE_DATA_LEN) {
+    return { ok: false, error: "Product image is too large (max ~250KB after compression)" };
+  }
+  if (!value.startsWith("data:image/")) {
+    return { ok: false, error: "Product image must be a valid image data URL" };
+  }
+  return { ok: true, value };
+}
 
 export const productsRoutes = new Hono<AppEnv>();
 
@@ -56,10 +71,13 @@ productsRoutes.post("/", async (c) => {
     return c.json({ error: "Jars per dough batch must be at least 1" }, 400);
   }
 
+  const imgCheck = validateImageData(body.image_data);
+  if (!imgCheck.ok) return c.json({ error: imgCheck.error }, 400);
+
   const result = await c.env.DB.prepare(
-    "INSERT INTO products (name, price_sen, jars_per_batch) VALUES (?, ?, ?)",
+    "INSERT INTO products (name, price_sen, jars_per_batch, image_data) VALUES (?, ?, ?, ?)",
   )
-    .bind(name, priceSen, jarsPerBatch)
+    .bind(name, priceSen, jarsPerBatch, imgCheck.value)
     .run();
 
   const id = result.meta.last_row_id;
@@ -121,12 +139,19 @@ productsRoutes.patch("/:id", async (c) => {
     }
   }
 
+  let imageData = existing.image_data ?? "";
+  if (body.image_data !== undefined) {
+    const imgCheck = validateImageData(body.image_data);
+    if (!imgCheck.ok) return c.json({ error: imgCheck.error }, 400);
+    imageData = imgCheck.value;
+  }
+
   await c.env.DB.prepare(
     `UPDATE products
-     SET name = ?, price_sen = ?, jars_per_batch = ?, is_active = ?, updated_at = datetime('now')
+     SET name = ?, price_sen = ?, jars_per_batch = ?, image_data = ?, is_active = ?, updated_at = datetime('now')
      WHERE id = ?`,
   )
-    .bind(name, priceSen, jarsPerBatch, isActive, id)
+    .bind(name, priceSen, jarsPerBatch, imageData, isActive, id)
     .run();
 
   const product = await c.env.DB.prepare("SELECT * FROM products WHERE id = ?")

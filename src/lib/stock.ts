@@ -12,6 +12,7 @@ export type ProductStockSummary = {
   product_name: string;
   price_sen: number;
   jars_per_batch: number;
+  image_data: string;
   is_active: number;
   stock_qty: number;
   stock_value_sen: number;
@@ -24,6 +25,7 @@ type StockQueryRow = {
   product_name: string;
   price_sen: number;
   jars_per_batch: number;
+  image_data: string;
   is_active: number;
   stock_qty: number;
   stock_value_sen: number;
@@ -35,6 +37,7 @@ const STOCK_SUMMARY_SQL = `
          p.name AS product_name,
          p.price_sen,
          p.jars_per_batch,
+         p.image_data,
          p.is_active,
          COALESCE((SELECT SUM(sm.qty) FROM stock_movements sm WHERE sm.product_id = p.id), 0) AS stock_qty,
          COALESCE((SELECT SUM(sm.value_sen) FROM stock_movements sm WHERE sm.product_id = p.id), 0) AS stock_value_sen,
@@ -63,6 +66,7 @@ function toStockSummary(row: StockQueryRow): ProductStockSummary {
     product_name: row.product_name,
     price_sen: row.price_sen,
     jars_per_batch: row.jars_per_batch,
+    image_data: row.image_data ?? "",
     is_active: row.is_active,
     stock_qty: stockQty,
     stock_value_sen: stockValueSen,
@@ -101,10 +105,14 @@ export async function deductStockForCompletedOrder(
 ): Promise<string[]> {
   const warnings: string[] = [];
 
-  // Aggregate quantities per product_id in case an order has duplicate product lines
+  // Aggregate quantities per product_id that still need stock deduction.
+  // Items with actual_bottles_produced recorded came from a fresh batch (already fulfilled outside Ready-stock),
+  // and items with qty_from_ready_stock were already deducted immediately when the order was saved.
   const { results: items } = await db
     .prepare(
-      `SELECT oi.product_id, p.name AS product_name, SUM(oi.qty) AS total_qty
+      `SELECT oi.product_id,
+              p.name AS product_name,
+              SUM(CASE WHEN oi.actual_bottles_produced IS NOT NULL THEN 0 ELSE oi.qty END) AS total_qty
        FROM order_items oi
        JOIN products p ON p.id = oi.product_id
        WHERE oi.order_id = ?
@@ -114,6 +122,8 @@ export async function deductStockForCompletedOrder(
     .all<{ product_id: number; product_name: string; total_qty: number }>();
 
   for (const item of items) {
+    const qty = Number(item.total_qty);
+    if (qty <= 0) continue;
     // Idempotency guard: skip if already deducted for this order+product
     const existing = await db
       .prepare(
@@ -124,7 +134,6 @@ export async function deductStockForCompletedOrder(
     if (existing) continue;
 
     const summary = await getProductStockSummary(db, item.product_id);
-    const qty = Number(item.total_qty);
     const avgCost = summary?.avg_cost_per_jar_sen ?? null;
     const valueSen = avgCost !== null ? -Math.round(qty * avgCost) : 0;
 

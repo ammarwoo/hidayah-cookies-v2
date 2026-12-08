@@ -57,10 +57,29 @@ type OrderItemRow = {
   qty: number;
   unit_price_sen: number;
   dough_batches_suggested: number;
+  stock_source: "ready_stock" | "new_batch";
+  qty_from_ready_stock: number;
+  qty_to_bake: number;
+  actual_bottles_produced: number | null;
+  excess_to_ready_stock: number;
   qty_sold: number | null;
   qty_tester: number;
   qty_returned: number;
 };
+
+function enrichOrderItem(item: OrderItemRow) {
+  const qtyToBake = Number(item.qty_to_bake ?? 0);
+  return {
+    ...item,
+    batches_to_bake: qtyToBake > 0 ? Math.ceil(qtyToBake / item.jars_per_batch) : 0,
+  };
+}
+
+function normalizeChannelInput(raw: unknown): OrderChannel | null {
+  if (raw === "ready_stock" || raw === "showroom") return "showroom";
+  if (isOrderChannel(raw)) return raw;
+  return null;
+}
 
 type PaymentRow = {
   id: number;
@@ -73,7 +92,7 @@ type PaymentRow = {
 
 function displayNameOf(row: OrderRow): string {
   if (row.channel === "event") return row.title || "Event";
-  if (row.channel === "showroom") return row.title || "Showroom";
+  if (row.channel === "showroom") return row.title || "Ready-stock";
   return row.customer_name;
 }
 
@@ -134,7 +153,7 @@ async function fetchOrderDetail(db: D1Database, orderId: number) {
 
   return {
     ...enrichOrder(row),
-    items,
+    items: items.map(enrichOrderItem),
     payments,
   };
 }
@@ -143,19 +162,26 @@ type ParsedItemInput = {
   product_id: number;
   qty: number;
   unit_price_sen?: number;
+  stock_source?: "ready_stock" | "new_batch";
 };
 
 async function validateAndResolveItems(
   db: D1Database,
   rawItems: unknown,
+  channel: OrderChannel = "customer",
 ): Promise<
   | {
       ok: true;
       items: {
         product_id: number;
+        product_name: string;
         qty: number;
         unit_price_sen: number;
         dough_batches_suggested: number;
+        stock_source: "ready_stock" | "new_batch";
+        qty_from_ready_stock: number;
+        qty_to_bake: number;
+        avg_cost_per_jar_sen: number;
       }[];
     }
   | { ok: false; error: string }
@@ -166,10 +192,18 @@ async function validateAndResolveItems(
 
   const resolved: {
     product_id: number;
+    product_name: string;
     qty: number;
     unit_price_sen: number;
     dough_batches_suggested: number;
+    stock_source: "ready_stock" | "new_batch";
+    qty_from_ready_stock: number;
+    qty_to_bake: number;
+    avg_cost_per_jar_sen: number;
   }[] = [];
+
+  // Track available ready-stock per product within this order so duplicate rows don't double-reserve
+  const remainingReady = new Map<number, number>();
 
   for (const entry of rawItems as ParsedItemInput[]) {
     if (!entry || typeof entry !== "object") {
@@ -199,11 +233,39 @@ async function validateAndResolveItems(
       unitPriceSen = entry.unit_price_sen;
     }
 
+    const stockSummary = await getProductStockSummary(db, product.id);
+    const avgCost = stockSummary?.avg_cost_per_jar_sen ?? 0;
+
+    // Ready-stock restock orders always bake new jars to fill the shelf
+    const requestedSource: "ready_stock" | "new_batch" =
+      channel === "showroom"
+        ? "new_batch"
+        : entry.stock_source === "ready_stock"
+          ? "ready_stock"
+          : "new_batch";
+
+    let qtyFromReady = 0;
+    let qtyToBake = entry.qty;
+
+    if (requestedSource === "ready_stock") {
+      const avail = remainingReady.has(product.id)
+        ? remainingReady.get(product.id)!
+        : Math.max(0, stockSummary?.stock_qty ?? 0);
+      qtyFromReady = Math.min(entry.qty, avail);
+      qtyToBake = entry.qty - qtyFromReady;
+      remainingReady.set(product.id, avail - qtyFromReady);
+    }
+
     resolved.push({
       product_id: product.id,
+      product_name: product.name,
       qty: entry.qty,
       unit_price_sen: unitPriceSen,
       dough_batches_suggested: suggestDoughBatches(entry.qty, product.jars_per_batch),
+      stock_source: requestedSource,
+      qty_from_ready_stock: qtyFromReady,
+      qty_to_bake: qtyToBake,
+      avg_cost_per_jar_sen: avgCost,
     });
   }
 
@@ -257,11 +319,12 @@ ordersRoutes.get("/", async (c) => {
   const params: unknown[] = [];
 
   if (channel) {
-    if (!isOrderChannel(channel)) {
+    const normalized = normalizeChannelInput(channel);
+    if (!normalized) {
       return c.json({ error: "Invalid channel filter" }, 400);
     }
     where.push("o.channel = ?");
-    params.push(channel);
+    params.push(normalized);
   }
 
   if (status === "active") {
@@ -362,7 +425,7 @@ ordersRoutes.get("/", async (c) => {
 
   let orders = rows.map((row) => ({
     ...enrichOrder(row),
-    items: itemsByOrder.get(row.id) ?? [],
+    items: (itemsByOrder.get(row.id) ?? []).map(enrichOrderItem),
   }));
 
   if (paymentFilter && ["unpaid", "deposit", "paid"].includes(paymentFilter)) {
@@ -389,10 +452,10 @@ ordersRoutes.post("/", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
-  const channel: OrderChannel =
-    body.channel === undefined ? "customer" : (body.channel as OrderChannel);
-  if (!isOrderChannel(channel)) {
-    return c.json({ error: "Channel must be customer, event, or showroom" }, 400);
+  const channel =
+    body.channel === undefined ? "customer" : normalizeChannelInput(body.channel);
+  if (!channel) {
+    return c.json({ error: "Channel must be customer, event, or ready_stock" }, 400);
   }
 
   let title = typeof body.title === "string" ? body.title.trim() : "";
@@ -400,7 +463,7 @@ ordersRoutes.post("/", async (c) => {
     return c.json({ error: "Event name is required for Event / Bazaar orders" }, 400);
   }
   if (channel === "showroom" && !title) {
-    title = "Showroom";
+    title = "Ready-stock";
   }
 
   let customerId: number;
@@ -478,7 +541,7 @@ ordersRoutes.post("/", async (c) => {
   });
   if (fulfilmentErr) return c.json({ error: fulfilmentErr }, 400);
 
-  const itemsCheck = await validateAndResolveItems(c.env.DB, body.items);
+  const itemsCheck = await validateAndResolveItems(c.env.DB, body.items, channel);
   if (!itemsCheck.ok) return c.json({ error: itemsCheck.error }, 400);
 
   const totalSen = calculateOrderTotalSen(itemsCheck.items, deliveryChargeSen);
@@ -525,10 +588,47 @@ ordersRoutes.post("/", async (c) => {
 
   const statements = itemsCheck.items.map((item) =>
     c.env.DB.prepare(
-      `INSERT INTO order_items (order_id, product_id, qty, unit_price_sen, dough_batches_suggested)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).bind(orderId, item.product_id, item.qty, item.unit_price_sen, item.dough_batches_suggested),
+      `INSERT INTO order_items
+         (order_id, product_id, qty, unit_price_sen, dough_batches_suggested, stock_source, qty_from_ready_stock, qty_to_bake)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      orderId,
+      item.product_id,
+      item.qty,
+      item.unit_price_sen,
+      item.dough_batches_suggested,
+      item.stock_source,
+      item.qty_from_ready_stock,
+      item.qty_to_bake,
+    ),
   );
+
+  // Immediately deduct any jars taken from Ready-stock on save (prevents double-selling)
+  const readyDeductByProduct = new Map<number, { qty: number; avgCost: number }>();
+  for (const item of itemsCheck.items) {
+    if (item.qty_from_ready_stock > 0) {
+      const prev = readyDeductByProduct.get(item.product_id);
+      readyDeductByProduct.set(item.product_id, {
+        qty: (prev?.qty ?? 0) + item.qty_from_ready_stock,
+        avgCost: item.avg_cost_per_jar_sen,
+      });
+    }
+  }
+  for (const [pid, info] of readyDeductByProduct.entries()) {
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO stock_movements (product_id, moved_at, qty, value_sen, type, note, order_id)
+         VALUES (?, ?, ?, ?, 'order_completed', ?, ?)`,
+      ).bind(
+        pid,
+        orderDate,
+        -info.qty,
+        -Math.round(info.qty * info.avgCost),
+        `Reserved from Ready-stock for Order #${orderId}`,
+        orderId,
+      ),
+    );
+  }
 
   if (initialPaymentSen > 0) {
     statements.push(
@@ -541,7 +641,7 @@ ordersRoutes.post("/", async (c) => {
   await c.env.DB.batch(statements);
 
   let warnings: string[] = [];
-  if (status === "completed") {
+  if (status === "completed" && channel !== "showroom") {
     warnings = await deductStockForCompletedOrder(c.env.DB, orderId, orderDate);
   }
 
@@ -675,14 +775,124 @@ ordersRoutes.patch("/:id", async (c) => {
   await c.env.DB.batch(statements);
 
   let warnings: string[] = [];
-  if (existing.status !== "completed" && status === "completed") {
+  if (existing.status !== "completed" && status === "completed" && existing.channel !== "showroom") {
     warnings = await deductStockForCompletedOrder(c.env.DB, id);
-  } else if (existing.status === "completed" && status === "cancelled") {
+  } else if (status === "cancelled") {
+    // Restores stock if order was completed OR had jars reserved from Ready-stock on save
     await restoreStockForCancelledOrder(c.env.DB, id);
   }
 
   const order = await fetchOrderDetail(c.env.DB, id);
   return c.json({ order, warnings });
+});
+
+/**
+ * End-of-Day: record actual bottles produced from the oven for an order's batch items.
+ * - For Customer/Event orders: excess bottles (actual - qty_to_bake) go into Ready-stock automatically.
+ * - For Ready-stock restock orders: all actual bottles go straight into Ready-stock and order completes.
+ */
+ordersRoutes.post("/:id/record-output", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!isPositiveInt(id)) return c.json({ error: "Invalid order ID" }, 400);
+
+  const existing = await fetchOrderDetail(c.env.DB, id);
+  if (!existing) return c.json({ error: "Order not found" }, 404);
+  if (existing.status === "cancelled") {
+    return c.json({ error: "Cannot record output on a cancelled order" }, 400);
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const recordedAt = body.recorded_at === undefined ? todayMY() : body.recorded_at;
+  if (!isValidDate(recordedAt)) {
+    return c.json({ error: "Date must be YYYY-MM-DD" }, 400);
+  }
+
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    return c.json({ error: "Provide actual bottles produced for each item" }, 400);
+  }
+
+  const inputMap = new Map<number, number>();
+  for (const raw of body.items as Record<string, unknown>[]) {
+    const itemId = Number(raw.order_item_id);
+    const actual = Number(raw.actual_bottles);
+    if (!isPositiveInt(itemId)) return c.json({ error: "Invalid order_item_id" }, 400);
+    if (!isNonNegativeInt(actual)) {
+      return c.json({ error: "Actual bottles must be 0 or more" }, 400);
+    }
+    inputMap.set(itemId, actual);
+  }
+
+  const statements: D1PreparedStatement[] = [];
+  let totalAddedToReadyStock = 0;
+
+  for (const item of existing.items) {
+    if (!inputMap.has(item.id)) continue;
+    if (item.actual_bottles_produced !== null) {
+      return c.json({ error: `Output already recorded for ${item.product_name}` }, 400);
+    }
+
+    const actual = inputMap.get(item.id)!;
+    const isRestockOrder = existing.channel === "showroom";
+    const toReadyStock = isRestockOrder ? actual : Math.max(0, actual - item.qty_to_bake);
+
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE order_items
+         SET actual_bottles_produced = ?, excess_to_ready_stock = ?
+         WHERE id = ?`,
+      ).bind(actual, toReadyStock, item.id),
+    );
+
+    if (toReadyStock > 0) {
+      totalAddedToReadyStock += toReadyStock;
+      const summary = await getProductStockSummary(c.env.DB, item.product_id);
+      const avgCost = summary?.avg_cost_per_jar_sen ?? 0;
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO stock_movements (product_id, moved_at, qty, value_sen, type, reason, note, order_id)
+           VALUES (?, ?, ?, ?, 'adjustment', 'recount', ?, ?)`,
+        ).bind(
+          item.product_id,
+          recordedAt,
+          toReadyStock,
+          Math.round(toReadyStock * avgCost),
+          isRestockOrder
+            ? `Ready-stock batch completed (Order #${id})`
+            : `Excess bottles from Order #${id} (${actual} made, ${item.qty_to_bake} for order)`,
+          id,
+        ),
+      );
+    }
+  }
+
+  if (statements.length === 0) {
+    return c.json({ error: "No matching items found to record output" }, 400);
+  }
+
+  const nextStatus: OrderStatus =
+    existing.channel === "showroom"
+      ? "completed"
+      : existing.status === "new" || existing.status === "in_progress"
+        ? "ready"
+        : existing.status;
+
+  statements.push(
+    c.env.DB.prepare("UPDATE orders SET status = ?, updated_at = datetime('now') WHERE id = ?").bind(
+      nextStatus,
+      id,
+    ),
+  );
+
+  await c.env.DB.batch(statements);
+
+  const order = await fetchOrderDetail(c.env.DB, id);
+  return c.json({ order, added_to_ready_stock: totalAddedToReadyStock });
 });
 
 /**

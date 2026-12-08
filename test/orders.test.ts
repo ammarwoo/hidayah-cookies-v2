@@ -325,24 +325,107 @@ describe("Phase 3: Orders, Payments, and Delivery API", () => {
     expect(again.status).toBe(400);
   });
 
-  it("handles Showroom Top-up with product filter and RM0 revenue until settled", async () => {
+  it("handles Ready-stock restock order, end-of-day output, Quick Sale, and Use Ready-stock vs Create New Batch", async () => {
     const env = createTestEnv();
     const { product } = await seedProductAndCustomer(env);
 
-    const srRes = await jsonReq(env, "/api/orders", "POST", {
-      channel: "showroom",
+    // 1. Product photo upload validation
+    const badPhoto = await jsonReq(env, `/api/products/${product.id}`, "PATCH", {
+      image_data: "not-an-image",
+    });
+    expect(badPhoto.status).toBe(400);
+    const okPhoto = await jsonReq(env, `/api/products/${product.id}`, "PATCH", {
+      image_data: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+    });
+    expect(okPhoto.status).toBe(200);
+
+    // 2. Create Ready-stock restock order (30 jars, RM0 sales)
+    const rsRes = await jsonReq(env, "/api/orders", "POST", {
+      channel: "ready_stock",
       order_date: "2026-12-09",
       target_date: "2026-12-09",
-      items: [{ product_id: product.id, qty: 20 }],
+      items: [{ product_id: product.id, qty: 30 }],
     });
-    expect(srRes.status).toBe(201);
-    const sr = srRes.data.order as { display_name: string; revenue_sen: number; total_sen: number };
-    expect(sr.display_name).toBe("Showroom");
-    expect(sr.total_sen).toBe(16000); // 20 * RM8 shelf value
-    expect(sr.revenue_sen).toBe(0); // RM0 until settled
+    expect(rsRes.status).toBe(201);
+    const rs = rsRes.data.order as {
+      id: number;
+      display_name: string;
+      revenue_sen: number;
+      items: { id: number }[];
+    };
+    expect(rs.display_name).toBe("Ready-stock");
+    expect(rs.revenue_sen).toBe(0);
 
-    // Product filter finds it cleanly
-    const byProd = await jsonReq(env, `/api/orders?channel=showroom&product_id=${product.id}`, "GET");
+    // Filter by channel=ready_stock & product_id finds it
+    const byProd = await jsonReq(env, `/api/orders?channel=ready_stock&product_id=${product.id}`, "GET");
     expect((byProd.data.orders as unknown[]).length).toBe(1);
+
+    // Record actual output: 30 bottles -> Ready-stock becomes +30
+    const rsOut = await jsonReq(env, `/api/orders/${rs.id}/record-output`, "POST", {
+      recorded_at: "2026-12-09",
+      items: [{ order_item_id: rs.items[0].id, actual_bottles: 30 }],
+    });
+    expect(rsOut.status).toBe(200);
+    expect(rsOut.data.added_to_ready_stock).toBe(30);
+    let st = await jsonReq(env, `/api/stock/${product.id}`, "GET");
+    expect((st.data.product as { stock_qty: number }).stock_qty).toBe(30);
+
+    // 3. Quick Sale of 2 jars from Ready-stock card -> Ready-stock 30 -> 28
+    const qs = await jsonReq(env, `/api/stock/${product.id}/quick-sale`, "POST", {
+      qty: 2,
+      sale_date: "2026-12-09",
+    });
+    expect(qs.status).toBe(201);
+    expect(qs.data.total_sen).toBe(1600);
+    expect((qs.data.product as { stock_qty: number }).stock_qty).toBe(28);
+
+    // 4. Customer orders 40 jars with Use Ready-stock -> takes 28 immediately, 12 to bake (1 batch)
+    const partial = await jsonReq(env, "/api/orders", "POST", {
+      new_customer: { name: "Encik Ali" },
+      order_date: "2026-12-10",
+      items: [{ product_id: product.id, qty: 40, stock_source: "ready_stock" }],
+    });
+    expect(partial.status).toBe(201);
+    const pOrder = partial.data.order as {
+      id: number;
+      items: { id: number; qty_from_ready_stock: number; qty_to_bake: number; batches_to_bake: number }[];
+    };
+    expect(pOrder.items[0].qty_from_ready_stock).toBe(28);
+    expect(pOrder.items[0].qty_to_bake).toBe(12);
+    expect(pOrder.items[0].batches_to_bake).toBe(1);
+
+    // Ready-stock immediately dropped to 0 on save
+    st = await jsonReq(env, `/api/stock/${product.id}`, "GET");
+    expect((st.data.product as { stock_qty: number }).stock_qty).toBe(0);
+
+    // Cancel that order -> reserved 28 jars return to Ready-stock (0 -> 28)
+    await jsonReq(env, `/api/orders/${pOrder.id}`, "PATCH", { status: "cancelled" });
+    st = await jsonReq(env, `/api/stock/${product.id}`, "GET");
+    expect((st.data.product as { stock_qty: number }).stock_qty).toBe(28);
+
+    // 5. Customer orders 31 jars with Create New Batch -> Ready-stock stays 28
+    const fresh = await jsonReq(env, "/api/orders", "POST", {
+      new_customer: { name: "Puan Nora" },
+      order_date: "2026-12-11",
+      items: [{ product_id: product.id, qty: 31, stock_source: "new_batch" }],
+    });
+    const fOrder = fresh.data.order as { id: number; items: { id: number }[] };
+    st = await jsonReq(env, `/api/stock/${product.id}`, "GET");
+    expect((st.data.product as { stock_qty: number }).stock_qty).toBe(28);
+
+    // End of day: 44 bottles produced -> excess 13 (44 - 31) goes into Ready-stock (28 -> 41)
+    const fOut = await jsonReq(env, `/api/orders/${fOrder.id}/record-output`, "POST", {
+      recorded_at: "2026-12-11",
+      items: [{ order_item_id: fOrder.items[0].id, actual_bottles: 44 }],
+    });
+    expect(fOut.status).toBe(200);
+    expect(fOut.data.added_to_ready_stock).toBe(13);
+    st = await jsonReq(env, `/api/stock/${product.id}`, "GET");
+    expect((st.data.product as { stock_qty: number }).stock_qty).toBe(41);
+
+    // Completing that order does NOT subtract 31 from Ready-stock (those came from the fresh batch)
+    await jsonReq(env, `/api/orders/${fOrder.id}`, "PATCH", { status: "completed" });
+    st = await jsonReq(env, `/api/stock/${product.id}`, "GET");
+    expect((st.data.product as { stock_qty: number }).stock_qty).toBe(41);
   });
 });
