@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import { accessAuth, type AccessOptions } from "./auth/access";
+import { customersRoutes } from "./routes/customers";
+import { productsRoutes } from "./routes/products";
 import type { AppEnv } from "./types";
 
 export function createApp(options: AccessOptions = {}) {
@@ -14,6 +16,9 @@ export function createApp(options: AccessOptions = {}) {
     const row = await c.env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
     return c.json({ ok: true, db: row?.ok === 1 });
   });
+
+  app.route("/api/products", productsRoutes);
+  app.route("/api/customers", customersRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 

@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
+import { CustomersPage } from "./components/CustomersPage";
+import { ProductsPage } from "./components/ProductsPage";
 
 type Tab = "dashboard" | "orders" | "production" | "costs" | "more";
+type MoreSection = "products" | "customers";
 
 const TABS: { id: Tab; label: string; phase: string }[] = [
   { id: "dashboard", label: "Dashboard", phase: "Phase 8" },
@@ -11,7 +14,8 @@ const TABS: { id: Tab; label: string; phase: string }[] = [
 ];
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("dashboard");
+  const [tab, setTab] = useState<Tab>("more");
+  const [moreSection, setMoreSection] = useState<MoreSection>("products");
   const [email, setEmail] = useState<string | null>(null);
   const [dbOk, setDbOk] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -58,12 +62,35 @@ export function App() {
             <h2>Unable to load</h2>
             <p>{error}</p>
           </section>
+        ) : tab === "more" ? (
+          <div className="stack">
+            <div className="segmented" role="tablist" aria-label="Manage">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={moreSection === "products"}
+                className={`seg-btn ${moreSection === "products" ? "seg-btn-active" : ""}`}
+                onClick={() => setMoreSection("products")}
+              >
+                Products
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={moreSection === "customers"}
+                className={`seg-btn ${moreSection === "customers" ? "seg-btn-active" : ""}`}
+                onClick={() => setMoreSection("customers")}
+              >
+                Customers
+              </button>
+            </div>
+            {moreSection === "products" ? <ProductsPage /> : <CustomersPage />}
+          </div>
         ) : (
           <section className="card">
             <h2>{current.label}</h2>
             <p className="muted">
-              Phase 1 foundation and login shell is ready. {current.label} features will be built in{" "}
-              <strong>{current.phase}</strong>.
+              {current.label} will be built in <strong>{current.phase}</strong>.
             </p>
           </section>
         )}
