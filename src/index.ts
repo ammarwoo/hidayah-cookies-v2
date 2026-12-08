@@ -4,6 +4,7 @@ import { customersRoutes } from "./routes/customers";
 import { ingredientsRoutes } from "./routes/ingredients";
 import { ordersRoutes } from "./routes/orders";
 import { productsRoutes } from "./routes/products";
+import { recipesRoutes } from "./routes/recipes";
 import type { AppEnv } from "./types";
 
 export function createApp(options: AccessOptions = {}) {
@@ -23,6 +24,7 @@ export function createApp(options: AccessOptions = {}) {
   app.route("/api/customers", customersRoutes);
   app.route("/api/orders", ordersRoutes);
   app.route("/api/ingredients", ingredientsRoutes);
+  app.route("/api/recipes", recipesRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 

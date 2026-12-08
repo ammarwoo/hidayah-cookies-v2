@@ -3,9 +3,11 @@ import { CustomersPage } from "./components/CustomersPage";
 import { IngredientsPage } from "./components/IngredientsPage";
 import { OrdersPage } from "./components/OrdersPage";
 import { ProductsPage } from "./components/ProductsPage";
+import { RecipesPage } from "./components/RecipesPage";
 
 type Tab = "dashboard" | "orders" | "production" | "costs" | "more";
 type MoreSection = "products" | "customers";
+type CostsSection = "ingredients" | "recipes";
 
 const TABS: { id: Tab; label: string; phase: string }[] = [
   { id: "dashboard", label: "Dashboard", phase: "Phase 8" },
@@ -18,6 +20,7 @@ const TABS: { id: Tab; label: string; phase: string }[] = [
 export function App() {
   const [tab, setTab] = useState<Tab>("orders");
   const [moreSection, setMoreSection] = useState<MoreSection>("products");
+  const [costsSection, setCostsSection] = useState<CostsSection>("ingredients");
   const [email, setEmail] = useState<string | null>(null);
   const [dbOk, setDbOk] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -93,7 +96,29 @@ export function App() {
           ) : tab === "orders" ? (
             <OrdersPage />
           ) : tab === "costs" ? (
-            <IngredientsPage />
+            <div className="stack">
+              <div className="segmented" role="tablist" aria-label="Costs">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={costsSection === "ingredients"}
+                  className={`seg-btn ${costsSection === "ingredients" ? "seg-btn-active" : ""}`}
+                  onClick={() => setCostsSection("ingredients")}
+                >
+                  Ingredients & Packaging
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={costsSection === "recipes"}
+                  className={`seg-btn ${costsSection === "recipes" ? "seg-btn-active" : ""}`}
+                  onClick={() => setCostsSection("recipes")}
+                >
+                  Recipes
+                </button>
+              </div>
+              {costsSection === "ingredients" ? <IngredientsPage /> : <RecipesPage />}
+            </div>
           ) : tab === "more" ? (
             <div className="stack">
               <div className="segmented" role="tablist" aria-label="Manage">
