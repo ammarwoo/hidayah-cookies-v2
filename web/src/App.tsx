@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CustomersPage } from "./components/CustomersPage";
+import { IngredientsPage } from "./components/IngredientsPage";
 import { OrdersPage } from "./components/OrdersPage";
 import { ProductsPage } from "./components/ProductsPage";
 
@@ -91,6 +92,8 @@ export function App() {
             </section>
           ) : tab === "orders" ? (
             <OrdersPage />
+          ) : tab === "costs" ? (
+            <IngredientsPage />
           ) : tab === "more" ? (
             <div className="stack">
               <div className="segmented" role="tablist" aria-label="Manage">
