@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CustomersPage } from "./components/CustomersPage";
+import { OrdersPage } from "./components/OrdersPage";
 import { ProductsPage } from "./components/ProductsPage";
 
 type Tab = "dashboard" | "orders" | "production" | "costs" | "more";
@@ -14,7 +15,7 @@ const TABS: { id: Tab; label: string; phase: string }[] = [
 ];
 
 export function App() {
-  const [tab, setTab] = useState<Tab>("more");
+  const [tab, setTab] = useState<Tab>("orders");
   const [moreSection, setMoreSection] = useState<MoreSection>("products");
   const [email, setEmail] = useState<string | null>(null);
   const [dbOk, setDbOk] = useState<boolean | null>(null);
@@ -43,71 +44,100 @@ export function App() {
   const current = TABS.find((t) => t.id === tab)!;
 
   return (
-    <div className="app-shell">
-      <header className="top-bar">
-        <div>
+    <div className="app-layout">
+      <aside className="sidebar" aria-label="Desktop navigation">
+        <div className="sidebar-brand">
           <h1 className="brand">Hidayah Cookies</h1>
           <p className="subtitle">
-            {email ? `Signed in as ${email}` : error ? "Access error" : "Checking login..."}
+            {email ? email : error ? "Access error" : "Checking login..."}
           </p>
+          <span className={`pill ${dbOk ? "pill-ok" : "pill-muted"}`} style={{ marginTop: 8, display: "inline-block" }}>
+            {dbOk ? "DB Ready" : dbOk === false ? "DB Error" : "..."}
+          </span>
         </div>
-        <span className={`pill ${dbOk ? "pill-ok" : "pill-muted"}`}>
-          {dbOk ? "DB Ready" : dbOk === false ? "DB Error" : "..."}
-        </span>
-      </header>
 
-      <main className="main-content">
-        {error ? (
-          <section className="card card-error">
-            <h2>Unable to load</h2>
-            <p>{error}</p>
-          </section>
-        ) : tab === "more" ? (
-          <div className="stack">
-            <div className="segmented" role="tablist" aria-label="Manage">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={moreSection === "products"}
-                className={`seg-btn ${moreSection === "products" ? "seg-btn-active" : ""}`}
-                onClick={() => setMoreSection("products")}
-              >
-                Products
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={moreSection === "customers"}
-                className={`seg-btn ${moreSection === "customers" ? "seg-btn-active" : ""}`}
-                onClick={() => setMoreSection("customers")}
-              >
-                Customers
-              </button>
-            </div>
-            {moreSection === "products" ? <ProductsPage /> : <CustomersPage />}
-          </div>
-        ) : (
-          <section className="card">
-            <h2>{current.label}</h2>
-            <p className="muted">
-              {current.label} will be built in <strong>{current.phase}</strong>.
+        <nav className="sidebar-nav">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`side-btn ${tab === item.id ? "side-btn-active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <div className="app-shell">
+        <header className="top-bar">
+          <div>
+            <h1 className="brand">Hidayah Cookies</h1>
+            <p className="subtitle">
+              {email ? `Signed in as ${email}` : error ? "Access error" : "Checking login..."}
             </p>
-          </section>
-        )}
-      </main>
+          </div>
+          <span className={`pill ${dbOk ? "pill-ok" : "pill-muted"}`}>
+            {dbOk ? "DB Ready" : dbOk === false ? "DB Error" : "..."}
+          </span>
+        </header>
 
-      <nav className="bottom-nav" aria-label="Main navigation">
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`nav-btn ${tab === item.id ? "nav-btn-active" : ""}`}
-            onClick={() => setTab(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </nav>
+        <main className="main-content">
+          {error ? (
+            <section className="card card-error">
+              <h2>Unable to load</h2>
+              <p>{error}</p>
+            </section>
+          ) : tab === "orders" ? (
+            <OrdersPage />
+          ) : tab === "more" ? (
+            <div className="stack">
+              <div className="segmented" role="tablist" aria-label="Manage">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={moreSection === "products"}
+                  className={`seg-btn ${moreSection === "products" ? "seg-btn-active" : ""}`}
+                  onClick={() => setMoreSection("products")}
+                >
+                  Products
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={moreSection === "customers"}
+                  className={`seg-btn ${moreSection === "customers" ? "seg-btn-active" : ""}`}
+                  onClick={() => setMoreSection("customers")}
+                >
+                  Customers
+                </button>
+              </div>
+              {moreSection === "products" ? <ProductsPage /> : <CustomersPage />}
+            </div>
+          ) : (
+            <section className="card">
+              <h2>{current.label}</h2>
+              <p className="muted">
+                {current.label} will be built in <strong>{current.phase}</strong>.
+              </p>
+            </section>
+          )}
+        </main>
+
+        <nav className="bottom-nav" aria-label="Main navigation">
+          {TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-btn ${tab === item.id ? "nav-btn-active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </div>
     </div>
   );
 }

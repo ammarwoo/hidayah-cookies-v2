@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { accessAuth, type AccessOptions } from "./auth/access";
 import { customersRoutes } from "./routes/customers";
+import { ordersRoutes } from "./routes/orders";
 import { productsRoutes } from "./routes/products";
 import type { AppEnv } from "./types";
 
@@ -19,6 +20,7 @@ export function createApp(options: AccessOptions = {}) {
 
   app.route("/api/products", productsRoutes);
   app.route("/api/customers", customersRoutes);
+  app.route("/api/orders", ordersRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 

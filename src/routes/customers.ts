@@ -153,6 +153,15 @@ customersRoutes.delete("/:id", async (c) => {
     return c.json({ error: "Walk-in sale customer cannot be deleted" }, 400);
   }
 
+  const orderCount = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM orders WHERE customer_id = ?",
+  )
+    .bind(id)
+    .first<{ count: number }>();
+  if (orderCount && orderCount.count > 0) {
+    return c.json({ error: "Cannot delete a customer who already has orders" }, 400);
+  }
+
   await c.env.DB.prepare("DELETE FROM customers WHERE id = ?").bind(id).run();
   return c.json({ deleted: true, id });
 });
