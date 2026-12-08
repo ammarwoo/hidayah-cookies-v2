@@ -1,3 +1,6 @@
+export const ORDER_CHANNELS = ["customer", "event", "showroom"] as const;
+export type OrderChannel = (typeof ORDER_CHANNELS)[number];
+
 export const ORDER_STATUSES = [
   "new",
   "in_progress",
@@ -12,6 +15,10 @@ export const FULFILMENT_TYPES = ["pickup", "delivery"] as const;
 export type FulfilmentType = (typeof FULFILMENT_TYPES)[number];
 
 export type PaymentStatus = "unpaid" | "deposit" | "paid";
+
+export function isOrderChannel(v: unknown): v is OrderChannel {
+  return typeof v === "string" && (ORDER_CHANNELS as readonly string[]).includes(v);
+}
 
 export function isOrderStatus(v: unknown): v is OrderStatus {
   return typeof v === "string" && (ORDER_STATUSES as readonly string[]).includes(v);

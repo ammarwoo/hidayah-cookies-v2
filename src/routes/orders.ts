@@ -5,17 +5,21 @@ import {
   calculateOrderTotalSen,
   derivePaymentStatus,
   isFulfilmentType,
+  isOrderChannel,
   isOrderStatus,
   remainingBalanceSen,
   suggestDoughBatches,
   type FulfilmentType,
+  type OrderChannel,
   type OrderStatus,
 } from "../lib/orders";
 import {
   deductStockForCompletedOrder,
+  getProductStockSummary,
   restoreStockForCancelledOrder,
 } from "../lib/stock";
 import type { AppEnv } from "../types";
+import { ensureWalkInCustomer } from "./customers";
 import type { ProductRow } from "./products";
 
 type OrderRow = {
@@ -24,7 +28,10 @@ type OrderRow = {
   customer_name: string;
   customer_phone: string;
   customer_is_walk_in: number;
+  channel: OrderChannel;
+  title: string;
   order_date: string;
+  target_date: string;
   status: OrderStatus;
   fulfilment: FulfilmentType;
   address: string;
@@ -33,6 +40,8 @@ type OrderRow = {
   delivery_charge_sen: number;
   delivery_cost_sen: number;
   total_sen: number;
+  is_settled: number;
+  settled_at: string;
   note: string;
   total_paid_sen: number;
   created_at: string;
@@ -48,6 +57,9 @@ type OrderItemRow = {
   qty: number;
   unit_price_sen: number;
   dough_batches_suggested: number;
+  qty_sold: number | null;
+  qty_tester: number;
+  qty_returned: number;
 };
 
 type PaymentRow = {
@@ -59,13 +71,31 @@ type PaymentRow = {
   created_at: string;
 };
 
+function displayNameOf(row: OrderRow): string {
+  if (row.channel === "event") return row.title || "Event";
+  if (row.channel === "showroom") return row.title || "Showroom";
+  return row.customer_name;
+}
+
 function enrichOrder(row: OrderRow) {
   const totalPaid = Number(row.total_paid_sen ?? 0);
+  const isEventOrShowroom = row.channel === "event" || row.channel === "showroom";
+  // Revenue is RM0 until settled for Event/Showroom, and RM0 if cancelled
+  const revenueSen =
+    row.status === "cancelled"
+      ? 0
+      : isEventOrShowroom && row.is_settled === 0
+        ? 0
+        : row.total_sen;
+
   return {
     ...row,
+    display_name: displayNameOf(row),
+    target_date: row.target_date || row.delivery_date || row.order_date,
     total_paid_sen: totalPaid,
     balance_sen: remainingBalanceSen(totalPaid, row.total_sen),
     payment_status: derivePaymentStatus(totalPaid, row.total_sen),
+    revenue_sen: revenueSen,
   };
 }
 
@@ -98,9 +128,7 @@ async function fetchOrderDetail(db: D1Database, orderId: number) {
     .all<OrderItemRow>();
 
   const { results: payments } = await db
-    .prepare(
-      `SELECT * FROM payments WHERE order_id = ? ORDER BY paid_at ASC, id ASC`,
-    )
+    .prepare(`SELECT * FROM payments WHERE order_id = ? ORDER BY paid_at ASC, id ASC`)
     .bind(orderId)
     .all<PaymentRow>();
 
@@ -215,12 +243,26 @@ function validateFulfilment(input: {
 export const ordersRoutes = new Hono<AppEnv>();
 
 ordersRoutes.get("/", async (c) => {
+  const channel = (c.req.query("channel") ?? "").trim();
   const status = (c.req.query("status") ?? "").trim();
+  const paymentFilter = (c.req.query("payment_status") ?? "").trim();
+  const productIdParam = (c.req.query("product_id") ?? "").trim();
+  const targetDate = (c.req.query("target_date") ?? "").trim();
+  const dateFrom = (c.req.query("date_from") ?? "").trim();
+  const dateTo = (c.req.query("date_to") ?? "").trim();
   const month = (c.req.query("month") ?? "").trim();
   const q = (c.req.query("q") ?? "").trim();
 
   const where: string[] = [];
   const params: unknown[] = [];
+
+  if (channel) {
+    if (!isOrderChannel(channel)) {
+      return c.json({ error: "Invalid channel filter" }, 400);
+    }
+    where.push("o.channel = ?");
+    params.push(channel);
+  }
 
   if (status === "active") {
     where.push("o.status IN ('new', 'in_progress', 'ready')");
@@ -232,18 +274,53 @@ ordersRoutes.get("/", async (c) => {
     params.push(status);
   }
 
+  if (targetDate) {
+    if (!isValidDate(targetDate)) return c.json({ error: "target_date must be YYYY-MM-DD" }, 400);
+    where.push("o.target_date = ?");
+    params.push(targetDate);
+  }
+
+  if (dateFrom) {
+    if (!isValidDate(dateFrom)) return c.json({ error: "date_from must be YYYY-MM-DD" }, 400);
+    where.push("o.target_date >= ?");
+    params.push(dateFrom);
+  }
+
+  if (dateTo) {
+    if (!isValidDate(dateTo)) return c.json({ error: "date_to must be YYYY-MM-DD" }, 400);
+    where.push("o.target_date <= ?");
+    params.push(dateTo);
+  }
+
   if (month) {
     if (!isValidMonth(month)) {
       return c.json({ error: "Month must be YYYY-MM" }, 400);
     }
-    where.push("substr(o.order_date, 1, 7) = ?");
+    where.push("substr(o.target_date, 1, 7) = ?");
     params.push(month);
+  }
+
+  if (productIdParam) {
+    const pid = Number(productIdParam);
+    if (!isPositiveInt(pid)) return c.json({ error: "Invalid product_id" }, 400);
+    where.push("EXISTS (SELECT 1 FROM order_items oi2 WHERE oi2.order_id = o.id AND oi2.product_id = ?)");
+    params.push(pid);
   }
 
   if (q) {
     const pattern = `%${q}%`;
-    where.push("(c.name LIKE ? COLLATE NOCASE OR c.phone LIKE ? COLLATE NOCASE OR o.note LIKE ? COLLATE NOCASE)");
-    params.push(pattern, pattern, pattern);
+    where.push(
+      `(c.name LIKE ? COLLATE NOCASE
+        OR c.phone LIKE ? COLLATE NOCASE
+        OR o.title LIKE ? COLLATE NOCASE
+        OR o.note LIKE ? COLLATE NOCASE
+        OR EXISTS (
+          SELECT 1 FROM order_items oi3
+          JOIN products pr3 ON pr3.id = oi3.product_id
+          WHERE oi3.order_id = o.id AND pr3.name LIKE ? COLLATE NOCASE
+        ))`,
+    );
+    params.push(pattern, pattern, pattern, pattern, pattern);
   }
 
   const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
@@ -257,12 +334,11 @@ ordersRoutes.get("/", async (c) => {
      FROM orders o
      JOIN customers c ON c.id = o.customer_id
      ${whereSql}
-     ORDER BY o.order_date DESC, o.id DESC`,
+     ORDER BY o.target_date DESC, o.id DESC`,
   )
     .bind(...params)
     .all<OrderRow>();
 
-  // Attach items in a second query so list view shows products & dough batch suggestions
   const orderIds = rows.map((r) => r.id);
   const itemsByOrder = new Map<number, OrderItemRow[]>();
   if (orderIds.length > 0) {
@@ -284,10 +360,14 @@ ordersRoutes.get("/", async (c) => {
     }
   }
 
-  const orders = rows.map((row) => ({
+  let orders = rows.map((row) => ({
     ...enrichOrder(row),
     items: itemsByOrder.get(row.id) ?? [],
   }));
+
+  if (paymentFilter && ["unpaid", "deposit", "paid"].includes(paymentFilter)) {
+    orders = orders.filter((o) => o.payment_status === paymentFilter);
+  }
 
   return c.json({ orders });
 });
@@ -309,6 +389,20 @@ ordersRoutes.post("/", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
+  const channel: OrderChannel =
+    body.channel === undefined ? "customer" : (body.channel as OrderChannel);
+  if (!isOrderChannel(channel)) {
+    return c.json({ error: "Channel must be customer, event, or showroom" }, 400);
+  }
+
+  let title = typeof body.title === "string" ? body.title.trim() : "";
+  if (channel === "event" && !title) {
+    return c.json({ error: "Event name is required for Event / Bazaar orders" }, 400);
+  }
+  if (channel === "showroom" && !title) {
+    title = "Showroom";
+  }
+
   let customerId: number;
   if (body.new_customer && typeof body.new_customer === "object") {
     const nc = body.new_customer as Record<string, unknown>;
@@ -324,7 +418,7 @@ ordersRoutes.post("/", async (c) => {
       .bind(ncName, ncPhone, ncNote)
       .run();
     customerId = insertedCust.meta.last_row_id;
-  } else {
+  } else if (body.customer_id !== undefined && body.customer_id !== null && body.customer_id !== "") {
     if (!isPositiveInt(body.customer_id)) {
       return c.json({ error: "Customer is required" }, 400);
     }
@@ -333,6 +427,11 @@ ordersRoutes.post("/", async (c) => {
       .first<{ id: number }>();
     if (!customer) return c.json({ error: "Customer not found" }, 404);
     customerId = body.customer_id;
+  } else if (channel === "event" || channel === "showroom") {
+    const walkIn = await ensureWalkInCustomer(c.env.DB);
+    customerId = walkIn.id;
+  } else {
+    return c.json({ error: "Customer is required" }, 400);
   }
 
   const orderDate = body.order_date === undefined ? todayMY() : body.order_date;
@@ -360,6 +459,16 @@ ordersRoutes.post("/", async (c) => {
     body.delivery_cost_sen === undefined ? 0 : (body.delivery_cost_sen as number);
   const note = typeof body.note === "string" ? body.note.trim() : "";
 
+  const targetDateRaw =
+    body.target_date !== undefined && body.target_date !== ""
+      ? body.target_date
+      : fulfilment === "delivery" && deliveryDate
+        ? deliveryDate
+        : orderDate;
+  if (!isValidDate(targetDateRaw)) {
+    return c.json({ error: "Target date must be YYYY-MM-DD" }, 400);
+  }
+
   const fulfilmentErr = validateFulfilment({
     fulfilment,
     address,
@@ -374,7 +483,6 @@ ordersRoutes.post("/", async (c) => {
 
   const totalSen = calculateOrderTotalSen(itemsCheck.items, deliveryChargeSen);
 
-  // Optional immediate payment (convenient for Walk-in / bazaar sales)
   let initialPaymentSen = 0;
   if (body.pay_in_full === true) {
     initialPaymentSen = totalSen;
@@ -390,14 +498,17 @@ ordersRoutes.post("/", async (c) => {
 
   const insertOrder = await c.env.DB.prepare(
     `INSERT INTO orders (
-       customer_id, order_date, status, fulfilment,
+       customer_id, channel, title, order_date, target_date, status, fulfilment,
        address, delivery_date, delivery_time,
        delivery_charge_sen, delivery_cost_sen, total_sen, note
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       customerId,
+      channel,
+      title,
       orderDate,
+      targetDateRaw,
       status,
       fulfilment,
       fulfilment === "delivery" ? address : "",
@@ -452,7 +563,6 @@ ordersRoutes.patch("/:id", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
-  // Cancelled is final
   if (existing.status === "cancelled") {
     return c.json({ error: "Cancelled orders cannot be modified or reopened" }, 400);
   }
@@ -463,6 +573,15 @@ ordersRoutes.patch("/:id", async (c) => {
       return c.json({ error: "Invalid order status" }, 400);
     }
     status = body.status;
+  }
+
+  const title = typeof body.title === "string" ? body.title.trim() : existing.title;
+  const targetDate =
+    body.target_date !== undefined && body.target_date !== ""
+      ? body.target_date
+      : existing.target_date;
+  if (!isValidDate(targetDate)) {
+    return c.json({ error: "Target date must be YYYY-MM-DD" }, 400);
   }
 
   const fulfilment: FulfilmentType =
@@ -502,7 +621,10 @@ ordersRoutes.patch("/:id", async (c) => {
   let resolvedItems:
     | { product_id: number; qty: number; unit_price_sen: number; dough_batches_suggested: number }[]
     | null = null;
-  let totalSen = calculateOrderTotalSen(existing.items, fulfilment === "delivery" ? deliveryChargeSen : 0);
+  let totalSen = calculateOrderTotalSen(
+    existing.items,
+    fulfilment === "delivery" ? deliveryChargeSen : 0,
+  );
 
   if (body.items !== undefined) {
     const itemsCheck = await validateAndResolveItems(c.env.DB, body.items);
@@ -517,11 +639,14 @@ ordersRoutes.patch("/:id", async (c) => {
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `UPDATE orders
-       SET status = ?, fulfilment = ?, address = ?, delivery_date = ?, delivery_time = ?,
+       SET title = ?, target_date = ?, status = ?, fulfilment = ?,
+           address = ?, delivery_date = ?, delivery_time = ?,
            delivery_charge_sen = ?, delivery_cost_sen = ?, total_sen = ?, note = ?,
            updated_at = datetime('now')
        WHERE id = ?`,
     ).bind(
+      title,
+      targetDate,
       status,
       fulfilment,
       fulfilment === "delivery" ? address : "",
@@ -555,6 +680,151 @@ ordersRoutes.patch("/:id", async (c) => {
   } else if (existing.status === "completed" && status === "cancelled") {
     await restoreStockForCancelledOrder(c.env.DB, id);
   }
+
+  const order = await fetchOrderDetail(c.env.DB, id);
+  return c.json({ order, warnings });
+});
+
+/**
+ * Settle an Event / Bazaar or Showroom Top-up order:
+ * Owner enters Sold qty and Tester bottles per item.
+ * Unsold jars (packed - sold - tester) automatically return to finished-goods stock,
+ * and final sales total updates to actual jars sold.
+ */
+ordersRoutes.post("/:id/settle", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!isPositiveInt(id)) return c.json({ error: "Invalid order ID" }, 400);
+
+  const existing = await fetchOrderDetail(c.env.DB, id);
+  if (!existing) return c.json({ error: "Order not found" }, 404);
+  if (existing.channel !== "event" && existing.channel !== "showroom") {
+    return c.json({ error: "Only Event / Bazaar and Showroom orders can be settled" }, 400);
+  }
+  if (existing.status === "cancelled") {
+    return c.json({ error: "Cancelled orders cannot be settled" }, 400);
+  }
+  if (existing.is_settled === 1) {
+    return c.json({ error: "This order is already settled" }, 400);
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const settledAt = body.settled_at === undefined ? todayMY() : body.settled_at;
+  if (!isValidDate(settledAt)) {
+    return c.json({ error: "Settlement date must be YYYY-MM-DD" }, 400);
+  }
+
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    return c.json({ error: "Provide sold and tester quantities for each item" }, 400);
+  }
+
+  const inputByItemId = new Map<number, { qty_sold: number; qty_tester: number }>();
+  for (const raw of body.items as Record<string, unknown>[]) {
+    const itemId = Number(raw.order_item_id);
+    const qtySold = Number(raw.qty_sold);
+    const qtyTester = raw.qty_tester === undefined ? 0 : Number(raw.qty_tester);
+    if (!isPositiveInt(itemId)) return c.json({ error: "Invalid order_item_id" }, 400);
+    if (!isNonNegativeInt(qtySold)) return c.json({ error: "Sold quantity must be 0 or more" }, 400);
+    if (!isNonNegativeInt(qtyTester)) {
+      return c.json({ error: "Tester bottles must be 0 or more" }, 400);
+    }
+    inputByItemId.set(itemId, { qty_sold: qtySold, qty_tester: qtyTester });
+  }
+
+  const settledItems: {
+    item: OrderItemRow;
+    qty_sold: number;
+    qty_tester: number;
+    qty_returned: number;
+  }[] = [];
+
+  for (const item of existing.items) {
+    const inp = inputByItemId.get(item.id);
+    if (!inp) {
+      return c.json({ error: `Missing settlement counts for ${item.product_name}` }, 400);
+    }
+    if (inp.qty_sold + inp.qty_tester > item.qty) {
+      return c.json(
+        {
+          error: `${item.product_name}: sold (${inp.qty_sold}) + tester bottles (${inp.qty_tester}) exceeds packed (${item.qty})`,
+        },
+        400,
+      );
+    }
+    settledItems.push({
+      item,
+      qty_sold: inp.qty_sold,
+      qty_tester: inp.qty_tester,
+      qty_returned: item.qty - inp.qty_sold - inp.qty_tester,
+    });
+  }
+
+  // Ensure packed stock was deducted if settling directly before marking Completed
+  let warnings: string[] = [];
+  if (existing.status !== "completed") {
+    warnings = await deductStockForCompletedOrder(c.env.DB, id, settledAt);
+  }
+
+  const newTotalSen =
+    settledItems.reduce((sum, s) => sum + s.qty_sold * s.item.unit_price_sen, 0) +
+    existing.delivery_charge_sen;
+
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE orders
+       SET status = 'completed', total_sen = ?, is_settled = 1, settled_at = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+    ).bind(newTotalSen, settledAt, id),
+  ];
+
+  for (const s of settledItems) {
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE order_items
+         SET qty_sold = ?, qty_tester = ?, qty_returned = ?
+         WHERE id = ?`,
+      ).bind(s.qty_sold, s.qty_tester, s.qty_returned, s.item.id),
+    );
+
+    if (s.qty_returned > 0) {
+      const summary = await getProductStockSummary(c.env.DB, s.item.product_id);
+      const avgCost = summary?.avg_cost_per_jar_sen ?? 0;
+      const returnValueSen = Math.round(s.qty_returned * avgCost);
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO stock_movements (product_id, moved_at, qty, value_sen, type, reason, note, order_id)
+           VALUES (?, ?, ?, ?, 'adjustment', 'recount', ?, ?)`,
+        ).bind(
+          s.item.product_id,
+          settledAt,
+          s.qty_returned,
+          returnValueSen,
+          `Returned unsold from ${existing.display_name} (#${id})`,
+          id,
+        ),
+      );
+    }
+  }
+
+  if (body.record_payment === true && newTotalSen > existing.total_paid_sen) {
+    const due = newTotalSen - existing.total_paid_sen;
+    const payNote =
+      typeof body.payment_note === "string" && body.payment_note.trim()
+        ? body.payment_note.trim()
+        : `${existing.channel === "showroom" ? "Showroom" : "Event"} settlement`;
+    statements.push(
+      c.env.DB.prepare(
+        "INSERT INTO payments (order_id, paid_at, amount_sen, note) VALUES (?, ?, ?, ?)",
+      ).bind(id, settledAt, due, payNote),
+    );
+  }
+
+  await c.env.DB.batch(statements);
 
   const order = await fetchOrderDetail(c.env.DB, id);
   return c.json({ order, warnings });

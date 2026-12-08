@@ -254,4 +254,95 @@ describe("Phase 3: Orders, Payments, and Delivery API", () => {
     expect(order.customer_phone).toBe("019-8887766");
     expect(order.total_sen).toBe(3200);
   });
+
+  it("handles Event / Bazaar pre-plan and settlement (50 packed -> 38 sold, 2 tester bottles, 10 returned to stock)", async () => {
+    const env = createTestEnv();
+    const { product } = await seedProductAndCustomer(env);
+
+    // Give finished goods initial stock of 60 jars via adjustment so we can verify exact stock return
+    await jsonReq(env, `/api/stock/${product.id}/adjustments`, "POST", {
+      qty: 60,
+      reason: "recount",
+      moved_at: "2026-12-08",
+    });
+
+    // Pre-plan Event: Bazaar Shah Alam, 50 jars @ RM8 = RM400 est (revenue_sen = 0 until settled)
+    const evRes = await jsonReq(env, "/api/orders", "POST", {
+      channel: "event",
+      title: "Bazaar Shah Alam",
+      order_date: "2026-12-08",
+      target_date: "2026-12-10",
+      items: [{ product_id: product.id, qty: 50 }],
+    });
+    expect(evRes.status).toBe(201);
+    const ev = evRes.data.order as {
+      id: number;
+      display_name: string;
+      channel: string;
+      revenue_sen: number;
+      is_settled: number;
+      items: { id: number }[];
+    };
+    expect(ev.channel).toBe("event");
+    expect(ev.display_name).toBe("Bazaar Shah Alam");
+    expect(ev.revenue_sen).toBe(0);
+    expect(ev.is_settled).toBe(0);
+
+    // Filter by channel=event and target_date=2026-12-10 finds it
+    const filtered = await jsonReq(env, "/api/orders?channel=event&target_date=2026-12-10", "GET");
+    expect((filtered.data.orders as unknown[]).length).toBe(1);
+
+    // Settle Event: 38 sold, 2 tester bottles -> 10 returned to stock, final total = 38 * RM8 = RM304
+    const settled = await jsonReq(env, `/api/orders/${ev.id}/settle`, "POST", {
+      settled_at: "2026-12-10",
+      record_payment: true,
+      items: [{ order_item_id: ev.items[0].id, qty_sold: 38, qty_tester: 2 }],
+    });
+    expect(settled.status).toBe(200);
+    const sOrder = settled.data.order as {
+      total_sen: number;
+      revenue_sen: number;
+      is_settled: number;
+      payment_status: string;
+      items: { qty_sold: number; qty_tester: number; qty_returned: number }[];
+    };
+    expect(sOrder.total_sen).toBe(30400); // 38 * 800
+    expect(sOrder.revenue_sen).toBe(30400);
+    expect(sOrder.is_settled).toBe(1);
+    expect(sOrder.payment_status).toBe("paid");
+    expect(sOrder.items[0].qty_sold).toBe(38);
+    expect(sOrder.items[0].qty_tester).toBe(2);
+    expect(sOrder.items[0].qty_returned).toBe(10);
+
+    // Stock: 60 - 50 packed + 10 returned = 20 jars remaining!
+    const stock = await jsonReq(env, `/api/stock/${product.id}`, "GET");
+    expect((stock.data.product as { stock_qty: number }).stock_qty).toBe(20);
+
+    // Double settlement refused
+    const again = await jsonReq(env, `/api/orders/${ev.id}/settle`, "POST", {
+      items: [{ order_item_id: ev.items[0].id, qty_sold: 38, qty_tester: 2 }],
+    });
+    expect(again.status).toBe(400);
+  });
+
+  it("handles Showroom Top-up with product filter and RM0 revenue until settled", async () => {
+    const env = createTestEnv();
+    const { product } = await seedProductAndCustomer(env);
+
+    const srRes = await jsonReq(env, "/api/orders", "POST", {
+      channel: "showroom",
+      order_date: "2026-12-09",
+      target_date: "2026-12-09",
+      items: [{ product_id: product.id, qty: 20 }],
+    });
+    expect(srRes.status).toBe(201);
+    const sr = srRes.data.order as { display_name: string; revenue_sen: number; total_sen: number };
+    expect(sr.display_name).toBe("Showroom");
+    expect(sr.total_sen).toBe(16000); // 20 * RM8 shelf value
+    expect(sr.revenue_sen).toBe(0); // RM0 until settled
+
+    // Product filter finds it cleanly
+    const byProd = await jsonReq(env, `/api/orders?channel=showroom&product_id=${product.id}`, "GET");
+    expect((byProd.data.orders as unknown[]).length).toBe(1);
+  });
 });
