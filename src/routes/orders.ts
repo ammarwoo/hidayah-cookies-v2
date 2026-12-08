@@ -11,6 +11,10 @@ import {
   type FulfilmentType,
   type OrderStatus,
 } from "../lib/orders";
+import {
+  deductStockForCompletedOrder,
+  restoreStockForCancelledOrder,
+} from "../lib/stock";
 import type { AppEnv } from "../types";
 import type { ProductRow } from "./products";
 
@@ -425,8 +429,13 @@ ordersRoutes.post("/", async (c) => {
 
   await c.env.DB.batch(statements);
 
+  let warnings: string[] = [];
+  if (status === "completed") {
+    warnings = await deductStockForCompletedOrder(c.env.DB, orderId, orderDate);
+  }
+
   const order = await fetchOrderDetail(c.env.DB, orderId);
-  return c.json({ order }, 201);
+  return c.json({ order, warnings }, 201);
 });
 
 ordersRoutes.patch("/:id", async (c) => {
@@ -540,8 +549,15 @@ ordersRoutes.patch("/:id", async (c) => {
 
   await c.env.DB.batch(statements);
 
+  let warnings: string[] = [];
+  if (existing.status !== "completed" && status === "completed") {
+    warnings = await deductStockForCompletedOrder(c.env.DB, id);
+  } else if (existing.status === "completed" && status === "cancelled") {
+    await restoreStockForCancelledOrder(c.env.DB, id);
+  }
+
   const order = await fetchOrderDetail(c.env.DB, id);
-  return c.json({ order });
+  return c.json({ order, warnings });
 });
 
 ordersRoutes.post("/:id/payments", async (c) => {

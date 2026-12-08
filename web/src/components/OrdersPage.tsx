@@ -83,6 +83,7 @@ export function OrdersPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [stockWarnings, setStockWarnings] = useState<string[]>([]);
 
   // Filters
   const [statusFilter, setStatusFilter] = useState<string>("active");
@@ -367,15 +368,19 @@ export function OrdersPage() {
       return;
     }
     setError(null);
+    setStockWarnings([]);
     const res = await fetch(`/api/orders/${orderId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),
     });
+    const data = (await res.json()) as { error?: string; warnings?: string[] };
     if (!res.ok) {
-      const data = (await res.json()) as { error?: string };
       setError(data.error ?? "Failed to update status.");
       return;
+    }
+    if (data.warnings && data.warnings.length > 0) {
+      setStockWarnings(data.warnings);
     }
     await loadOrders();
     if (expandedId === orderId) await loadOrderDetail(orderId);
@@ -780,6 +785,11 @@ export function OrdersPage() {
         </div>
 
         {error && <p className="inline-error">{error}</p>}
+        {stockWarnings.length > 0 && (
+          <div className="inline-error">
+            <strong>Stock note:</strong> {stockWarnings.join(" ")}
+          </div>
+        )}
 
         {loading ? (
           <p className="muted">Loading orders...</p>

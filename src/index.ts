@@ -3,8 +3,10 @@ import { accessAuth, type AccessOptions } from "./auth/access";
 import { customersRoutes } from "./routes/customers";
 import { ingredientsRoutes } from "./routes/ingredients";
 import { ordersRoutes } from "./routes/orders";
+import { productionRoutes } from "./routes/production";
 import { productsRoutes } from "./routes/products";
 import { recipesRoutes } from "./routes/recipes";
+import { stockRoutes } from "./routes/stock";
 import type { AppEnv } from "./types";
 
 export function createApp(options: AccessOptions = {}) {
@@ -25,6 +27,8 @@ export function createApp(options: AccessOptions = {}) {
   app.route("/api/orders", ordersRoutes);
   app.route("/api/ingredients", ingredientsRoutes);
   app.route("/api/recipes", recipesRoutes);
+  app.route("/api/production", productionRoutes);
+  app.route("/api/stock", stockRoutes);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 

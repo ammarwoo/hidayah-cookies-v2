@@ -2,12 +2,15 @@ import { useEffect, useState } from "react";
 import { CustomersPage } from "./components/CustomersPage";
 import { IngredientsPage } from "./components/IngredientsPage";
 import { OrdersPage } from "./components/OrdersPage";
+import { ProductionPage } from "./components/ProductionPage";
 import { ProductsPage } from "./components/ProductsPage";
 import { RecipesPage } from "./components/RecipesPage";
+import { StockPage } from "./components/StockPage";
 
 type Tab = "dashboard" | "orders" | "production" | "costs" | "more";
 type MoreSection = "products" | "customers";
 type CostsSection = "ingredients" | "recipes";
+type ProductionSection = "batches" | "stock";
 
 const TABS: { id: Tab; label: string; phase: string }[] = [
   { id: "dashboard", label: "Dashboard", phase: "Phase 8" },
@@ -21,6 +24,7 @@ export function App() {
   const [tab, setTab] = useState<Tab>("orders");
   const [moreSection, setMoreSection] = useState<MoreSection>("products");
   const [costsSection, setCostsSection] = useState<CostsSection>("ingredients");
+  const [prodSection, setProdSection] = useState<ProductionSection>("batches");
   const [email, setEmail] = useState<string | null>(null);
   const [dbOk, setDbOk] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +99,30 @@ export function App() {
             </section>
           ) : tab === "orders" ? (
             <OrdersPage />
+          ) : tab === "production" ? (
+            <div className="stack">
+              <div className="segmented" role="tablist" aria-label="Production">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={prodSection === "batches"}
+                  className={`seg-btn ${prodSection === "batches" ? "seg-btn-active" : ""}`}
+                  onClick={() => setProdSection("batches")}
+                >
+                  Production Batches
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={prodSection === "stock"}
+                  className={`seg-btn ${prodSection === "stock" ? "seg-btn-active" : ""}`}
+                  onClick={() => setProdSection("stock")}
+                >
+                  Finished Goods Stock
+                </button>
+              </div>
+              {prodSection === "batches" ? <ProductionPage /> : <StockPage />}
+            </div>
           ) : tab === "costs" ? (
             <div className="stack">
               <div className="segmented" role="tablist" aria-label="Costs">
