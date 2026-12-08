@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development only (never commit .dev.vars)
+ENVIRONMENT=development
+ALLOWED_EMAIL=sayammar81@gmail.com
+DEV_EMAIL=sayammar81@gmail.com

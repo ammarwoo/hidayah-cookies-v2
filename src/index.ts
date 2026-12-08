@@ -1,0 +1,31 @@
+import { Hono } from "hono";
+import { accessAuth, type AccessOptions } from "./auth/access";
+import type { AppEnv } from "./types";
+
+export function createApp(options: AccessOptions = {}) {
+  const app = new Hono<AppEnv>();
+
+  // Every request — pages and /api/* alike — must pass the login check.
+  app.use("*", accessAuth(options));
+
+  app.get("/api/me", (c) => c.json({ email: c.get("email") }));
+
+  app.get("/api/health", async (c) => {
+    const row = await c.env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+    return c.json({ ok: true, db: row?.ok === 1 });
+  });
+
+  app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
+
+  // Everything else is the React app (SPA fallback handled by the assets binding).
+  app.all("*", (c) => c.env.ASSETS.fetch(c.req.raw));
+
+  app.onError((err, c) => {
+    console.error(JSON.stringify({ msg: "unhandled_error", error: String(err) }));
+    return c.json({ error: "Something went wrong" }, 500);
+  });
+
+  return app;
+}
+
+export default createApp();
