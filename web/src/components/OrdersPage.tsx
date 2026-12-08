@@ -289,6 +289,7 @@ export function OrdersPage() {
     if (view !== "list") return;
     const timer = setTimeout(() => {
       void loadOrders();
+      void loadMasterData();
     }, 120);
     return () => clearTimeout(timer);
   }, [channelFilter, statusFilter, paymentFilter, productFilter, dateMode, selectedDay, search, view]);
@@ -1604,6 +1605,8 @@ export function OrdersPage() {
                     <th>Name</th>
                     <th>Type</th>
                     <th>Products</th>
+                    <th className="td-num">Target Qty</th>
+                    <th className="td-num">Ready-stock</th>
                     <th>Target Date</th>
                     <th className="td-num">Total</th>
                     <th>Payment</th>
@@ -1615,6 +1618,21 @@ export function OrdersPage() {
                     const isRestock = o.channel === "showroom";
                     const needsSettle =
                       o.channel === "event" && o.status !== "cancelled" && o.is_settled === 0;
+                    const targetQty = o.items.reduce((s, it) => s + it.qty, 0);
+                    const totalToBake = o.items.reduce(
+                      (s, it) => s + (it.actual_bottles_produced === null ? it.qty_to_bake : 0),
+                      0,
+                    );
+                    const totalBatches = o.items.reduce(
+                      (s, it) => s + (it.actual_bottles_produced === null ? it.batches_to_bake : 0),
+                      0,
+                    );
+                    const totalFromReady = o.items.reduce((s, it) => s + it.qty_from_ready_stock, 0);
+                    const uniqueProdIds = Array.from(new Set(o.items.map((it) => it.product_id)));
+                    const singleReadyQty =
+                      uniqueProdIds.length === 1
+                        ? (stockByProduct.get(uniqueProdIds[0]) ?? 0)
+                        : null;
                     return (
                       <tr key={o.id} onClick={() => void openOrderDetail(o.id)}>
                         <td>
@@ -1633,6 +1651,45 @@ export function OrdersPage() {
                         </td>
                         <td>
                           {o.items.map((it) => `${it.qty}× ${it.product_name}`).join(", ")}
+                        </td>
+                        <td className="td-num">
+                          <strong>{targetQty} jars</strong>
+                          {o.status !== "cancelled" && totalToBake > 0 && (
+                            <div className="muted" style={{ fontSize: "0.7rem" }}>
+                              bake {totalToBake} ({totalBatches}b)
+                            </div>
+                          )}
+                        </td>
+                        <td className="td-num">
+                          {singleReadyQty !== null ? (
+                            <strong
+                              style={{
+                                color:
+                                  singleReadyQty > 0
+                                    ? "var(--ok-text)"
+                                    : singleReadyQty < 0
+                                      ? "var(--err-text)"
+                                      : "var(--muted)",
+                              }}
+                            >
+                              {singleReadyQty} jars
+                            </strong>
+                          ) : (
+                            <span style={{ fontSize: "0.78rem" }}>
+                              {uniqueProdIds
+                                .map((pid) => {
+                                  const name =
+                                    o.items.find((i) => i.product_id === pid)?.product_name ?? "";
+                                  return `${name}: ${stockByProduct.get(pid) ?? 0}`;
+                                })
+                                .join(", ")}
+                            </span>
+                          )}
+                          {totalFromReady > 0 && (
+                            <div className="muted" style={{ fontSize: "0.7rem" }}>
+                              {totalFromReady} used
+                            </div>
+                          )}
                         </td>
                         <td style={{ whiteSpace: "nowrap" }}>{o.target_date}</td>
                         <td className="td-num">
