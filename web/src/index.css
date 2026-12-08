@@ -110,6 +110,17 @@ body {
   flex-wrap: wrap;
 }
 
+.page-back-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.page-title {
+  margin: 0;
+  font-size: 1.125rem;
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);

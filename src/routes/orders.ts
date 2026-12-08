@@ -305,14 +305,31 @@ ordersRoutes.post("/", async (c) => {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
-  const customerId = body.customer_id;
-  if (!isPositiveInt(customerId)) {
-    return c.json({ error: "Customer is required" }, 400);
+  let customerId: number;
+  if (body.new_customer && typeof body.new_customer === "object") {
+    const nc = body.new_customer as Record<string, unknown>;
+    const ncName = typeof nc.name === "string" ? nc.name.trim() : "";
+    if (!ncName) {
+      return c.json({ error: "Customer name is required" }, 400);
+    }
+    const ncPhone = typeof nc.phone === "string" ? nc.phone.trim() : "";
+    const ncNote = typeof nc.note === "string" ? nc.note.trim() : "";
+    const insertedCust = await c.env.DB.prepare(
+      "INSERT INTO customers (name, phone, note, is_walk_in) VALUES (?, ?, ?, 0)",
+    )
+      .bind(ncName, ncPhone, ncNote)
+      .run();
+    customerId = insertedCust.meta.last_row_id;
+  } else {
+    if (!isPositiveInt(body.customer_id)) {
+      return c.json({ error: "Customer is required" }, 400);
+    }
+    const customer = await c.env.DB.prepare("SELECT id FROM customers WHERE id = ?")
+      .bind(body.customer_id)
+      .first<{ id: number }>();
+    if (!customer) return c.json({ error: "Customer not found" }, 404);
+    customerId = body.customer_id;
   }
-  const customer = await c.env.DB.prepare("SELECT id FROM customers WHERE id = ?")
-    .bind(customerId)
-    .first<{ id: number }>();
-  if (!customer) return c.json({ error: "Customer not found" }, 404);
 
   const orderDate = body.order_date === undefined ? todayMY() : body.order_date;
   if (!isValidDate(orderDate)) {

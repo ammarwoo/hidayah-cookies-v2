@@ -6,6 +6,8 @@ import type { Product } from "./ProductsPage";
 type OrderStatus = "new" | "in_progress" | "ready" | "completed" | "cancelled";
 type Fulfilment = "pickup" | "delivery";
 type PaymentStatus = "unpaid" | "deposit" | "paid";
+type PageView = "list" | "new" | "walkin";
+type CustomerMode = "new" | "existing";
 
 type OrderItem = {
   id: number;
@@ -75,6 +77,7 @@ function todayMY(): string {
 }
 
 export function OrdersPage() {
+  const [view, setView] = useState<PageView>("list");
   const [orders, setOrders] = useState<Order[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -86,10 +89,11 @@ export function OrdersPage() {
   const [monthFilter, setMonthFilter] = useState<string>("");
   const [search, setSearch] = useState<string>("");
 
-  // Create form toggle & state
-  const [showForm, setShowForm] = useState(false);
-  const [walkInQuick, setWalkInQuick] = useState(false);
+  // New Order / Walk-in form state
+  const [customerMode, setCustomerMode] = useState<CustomerMode>("new");
   const [customerId, setCustomerId] = useState("");
+  const [newCustomerName, setNewCustomerName] = useState("");
+  const [newCustomerPhone, setNewCustomerPhone] = useState("");
   const [orderDate, setOrderDate] = useState(todayMY);
   const [fulfilment, setFulfilment] = useState<Fulfilment>("pickup");
   const [address, setAddress] = useState("");
@@ -170,17 +174,32 @@ export function OrdersPage() {
   }, []);
 
   useEffect(() => {
+    if (view !== "list") return;
     const timer = setTimeout(() => {
       void loadOrders();
     }, 150);
     return () => clearTimeout(timer);
-  }, [statusFilter, monthFilter, search]);
+  }, [statusFilter, monthFilter, search, view]);
 
-  function openNewOrder(isWalkIn: boolean) {
-    setWalkInQuick(isWalkIn);
+  function openNewOrderPage(mode: "new" | "walkin") {
     const walkIn = customers.find((c) => c.is_walk_in === 1);
-    const defaultCust = isWalkIn ? walkIn : customers[0];
-    setCustomerId(defaultCust ? String(defaultCust.id) : "");
+    const savedNormals = customers.filter((c) => c.is_walk_in === 0);
+
+    if (mode === "walkin") {
+      setCustomerMode("existing");
+      setCustomerId(walkIn ? String(walkIn.id) : "");
+      setNewCustomerName("");
+      setNewCustomerPhone("");
+      setNote("Bazaar / Walk-in");
+    } else {
+      // Default to typing a new customer name if none saved yet, otherwise let owner switch easily
+      setCustomerMode(savedNormals.length > 0 ? "existing" : "new");
+      setCustomerId(savedNormals[0] ? String(savedNormals[0].id) : walkIn ? String(walkIn.id) : "");
+      setNewCustomerName("");
+      setNewCustomerPhone("");
+      setNote("");
+    }
+
     setOrderDate(todayMY());
     setFulfilment("pickup");
     setAddress("");
@@ -188,7 +207,7 @@ export function OrdersPage() {
     setDeliveryTime("");
     setDeliveryChargeRM("0.00");
     setDeliveryCostRM("0.00");
-    setNote(isWalkIn ? "Bazaar / Walk-in" : "");
+
     const firstProd = products[0];
     setLines([
       {
@@ -199,7 +218,8 @@ export function OrdersPage() {
       },
     ]);
     setFormError(null);
-    setShowForm(true);
+    setView(mode);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function updateLine(key: number, patch: Partial<DraftLine>) {
@@ -242,21 +262,42 @@ export function OrdersPage() {
         sum += qty * price;
       }
     }
-    if (fulfilment === "delivery") {
+    if (view === "new" && fulfilment === "delivery") {
       const charge = parseRMToSen(deliveryChargeRM);
       if (charge !== null) sum += charge;
     }
     return sum;
-  }, [lines, fulfilment, deliveryChargeRM]);
+  }, [lines, view, fulfilment, deliveryChargeRM]);
 
   async function handleCreateOrder(e: FormEvent) {
     e.preventDefault();
     setFormError(null);
 
-    const cid = Number(customerId);
-    if (!Number.isInteger(cid) || cid < 1) {
-      setFormError("Please select a customer.");
-      return;
+    const isWalkIn = view === "walkin";
+    const payload: Record<string, unknown> = {
+      order_date: orderDate,
+      status: isWalkIn ? "completed" : "new",
+      fulfilment: isWalkIn ? "pickup" : fulfilment,
+      note,
+      pay_in_full: isWalkIn,
+    };
+
+    if (!isWalkIn && customerMode === "new") {
+      if (!newCustomerName.trim()) {
+        setFormError("Please enter the customer's name.");
+        return;
+      }
+      payload.new_customer = {
+        name: newCustomerName.trim(),
+        phone: newCustomerPhone.trim(),
+      };
+    } else {
+      const cid = Number(customerId);
+      if (!Number.isInteger(cid) || cid < 1) {
+        setFormError("Please select a customer.");
+        return;
+      }
+      payload.customer_id = cid;
     }
 
     const parsedItems: { product_id: number; qty: number; unit_price_sen: number }[] = [];
@@ -278,12 +319,20 @@ export function OrdersPage() {
       }
       parsedItems.push({ product_id: pid, qty, unit_price_sen: priceSen });
     }
+    payload.items = parsedItems;
 
-    const chargeSen = fulfilment === "delivery" ? parseRMToSen(deliveryChargeRM) : 0;
-    const costSen = fulfilment === "delivery" ? parseRMToSen(deliveryCostRM) : 0;
-    if (chargeSen === null || costSen === null) {
-      setFormError("Enter valid delivery charge and cost in RM.");
-      return;
+    if (!isWalkIn && fulfilment === "delivery") {
+      const chargeSen = parseRMToSen(deliveryChargeRM);
+      const costSen = parseRMToSen(deliveryCostRM);
+      if (chargeSen === null || costSen === null) {
+        setFormError("Enter valid delivery charge and cost in RM.");
+        return;
+      }
+      payload.address = address;
+      payload.delivery_date = deliveryDate;
+      payload.delivery_time = deliveryTime;
+      payload.delivery_charge_sen = chargeSen;
+      payload.delivery_cost_sen = costSen;
     }
 
     setSaving(true);
@@ -291,32 +340,18 @@ export function OrdersPage() {
       const res = await fetch("/api/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          customer_id: cid,
-          order_date: orderDate,
-          status: walkInQuick ? "completed" : "new",
-          fulfilment,
-          address: fulfilment === "delivery" ? address : "",
-          delivery_date: fulfilment === "delivery" ? deliveryDate : "",
-          delivery_time: fulfilment === "delivery" ? deliveryTime : "",
-          delivery_charge_sen: chargeSen,
-          delivery_cost_sen: costSen,
-          note,
-          items: parsedItems,
-          pay_in_full: walkInQuick,
-        }),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
         setFormError(data.error ?? "Could not save order.");
         return;
       }
-      setShowForm(false);
-      if (walkInQuick && statusFilter === "active") {
+      await loadMasterData();
+      if (isWalkIn && statusFilter === "active") {
         setStatusFilter("all");
-      } else {
-        await loadOrders();
       }
+      setView("list");
     } catch {
       setFormError("Network error while saving order.");
     } finally {
@@ -325,7 +360,10 @@ export function OrdersPage() {
   }
 
   async function handleStatusChange(orderId: number, status: OrderStatus) {
-    if (status === "cancelled" && !window.confirm("Cancel this order? Cancelled orders cannot be reopened.")) {
+    if (
+      status === "cancelled" &&
+      !window.confirm("Cancel this order? Cancelled orders cannot be reopened.")
+    ) {
       return;
     }
     setError(null);
@@ -388,232 +426,258 @@ export function OrdersPage() {
     await loadOrderDetail(orderId);
   }
 
-  return (
-    <div className="stack">
-      <div className="toolbar">
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => openNewOrder(false)}
-          disabled={products.length === 0}
-        >
-          + New Order
-        </button>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => openNewOrder(true)}
-          disabled={products.length === 0}
-        >
-          + Walk-in Sale
-        </button>
-      </div>
+  // Dedicated page for New Order / Walk-in Sale so the screen stays calm and focused
+  if (view === "new" || view === "walkin") {
+    const isWalkIn = view === "walkin";
+    return (
+      <div className="stack">
+        <div className="page-back-bar">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setView("list")}>
+            ← Back to Orders
+          </button>
+          <h2 className="page-title">{isWalkIn ? "Walk-in / Bazaar Sale" : "New Order"}</h2>
+        </div>
 
-      {products.length === 0 && (
-        <section className="card">
-          <p className="muted">
-            Add at least one active product under <strong>More → Products</strong> before recording
-            orders.
-          </p>
-        </section>
-      )}
-
-      {showForm && (
-        <section className="card">
-          <div className="section-head">
-            <h2>{walkInQuick ? "Quick Walk-in / Bazaar Sale" : "New Order"}</h2>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setShowForm(false)}>
-              Close
-            </button>
-          </div>
-          {walkInQuick && (
-            <p className="muted" style={{ marginBottom: 12 }}>
-              Saves as <strong>Completed</strong> and <strong>Paid in full</strong> under Walk-in sale.
-            </p>
-          )}
-          <form className="form" onSubmit={handleCreateOrder}>
-            <div className="row-2">
-              <label className="field">
-                <span>Customer</span>
-                <select value={customerId} onChange={(e) => setCustomerId(e.target.value)} required>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                      {c.phone ? ` (${c.phone})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="field">
-                <span>Order date</span>
-                <input
-                  type="date"
-                  value={orderDate}
-                  onChange={(e) => setOrderDate(e.target.value)}
-                  required
-                />
-              </label>
-            </div>
-
-            <div className="stack">
-              <div className="section-head" style={{ marginBottom: 0 }}>
-                <strong style={{ fontSize: "0.875rem" }}>Products</strong>
-                <button type="button" className="btn btn-sm" onClick={addLine}>
-                  + Add product
-                </button>
-              </div>
-
-              {lines.map((line) => {
-                const prod = productMap.get(Number(line.product_id));
-                const qtyNum = Number(line.qty);
-                const suggested =
-                  prod && Number.isInteger(qtyNum) && qtyNum >= 1
-                    ? Math.ceil(qtyNum / prod.jars_per_batch)
-                    : null;
-                return (
-                  <div key={line.key} className="line-box">
-                    <div className="line-grid">
-                      <label className="field">
-                        <span>Product</span>
-                        <select
-                          value={line.product_id}
-                          onChange={(e) => updateLine(line.key, { product_id: e.target.value })}
-                          required
-                        >
-                          {products.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name} ({formatRM(p.price_sen)})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label className="field">
-                        <span>Qty (jars)</span>
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={line.qty}
-                          onChange={(e) => updateLine(line.key, { qty: e.target.value })}
-                          required
-                        />
-                      </label>
-
-                      <label className="field">
-                        <span>Unit price (RM)</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={line.unit_price_rm}
-                          onChange={(e) => updateLine(line.key, { unit_price_rm: e.target.value })}
-                          required
-                        />
-                      </label>
-                    </div>
-                    <div className="line-foot">
-                      <span className="muted" style={{ fontSize: "0.8125rem" }}>
-                        {suggested !== null
-                          ? `Suggested: ${suggested} dough batch${suggested === 1 ? "" : "es"} (${
-                              prod ? suggested * prod.jars_per_batch : 0
-                            } jars)`
-                          : "Select product & quantity"}
-                      </span>
-                      {lines.length > 1 && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          onClick={() => removeLine(line.key)}
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {!walkInQuick && (
+        <form className="stack" onSubmit={handleCreateOrder}>
+          <section className="card stack">
+            <h2 style={{ marginBottom: 0 }}>Customer</h2>
+            {isWalkIn ? (
+              <p className="muted">
+                Recorded under <strong>Walk-in sale</strong> as <strong>Completed</strong> and{" "}
+                <strong>Paid in full</strong>.
+              </p>
+            ) : (
               <>
-                <div className="segmented" role="radiogroup" aria-label="Fulfilment">
+                <div className="segmented" role="radiogroup" aria-label="Customer type">
                   <button
                     type="button"
-                    className={`seg-btn ${fulfilment === "pickup" ? "seg-btn-active" : ""}`}
-                    onClick={() => setFulfilment("pickup")}
+                    className={`seg-btn ${customerMode === "new" ? "seg-btn-active" : ""}`}
+                    onClick={() => setCustomerMode("new")}
                   >
-                    Pickup
+                    New customer
                   </button>
                   <button
                     type="button"
-                    className={`seg-btn ${fulfilment === "delivery" ? "seg-btn-active" : ""}`}
-                    onClick={() => setFulfilment("delivery")}
+                    className={`seg-btn ${customerMode === "existing" ? "seg-btn-active" : ""}`}
+                    onClick={() => setCustomerMode("existing")}
                   >
-                    Delivery
+                    Existing customer
                   </button>
                 </div>
 
-                {fulfilment === "delivery" && (
-                  <div className="line-box stack">
+                {customerMode === "new" ? (
+                  <div className="row-2">
                     <label className="field">
-                      <span>Delivery address *</span>
+                      <span>Customer name *</span>
                       <input
                         type="text"
                         required
-                        placeholder="Full delivery address"
-                        value={address}
-                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="e.g. Kak Aminah"
+                        value={newCustomerName}
+                        onChange={(e) => setNewCustomerName(e.target.value)}
                       />
                     </label>
-                    <div className="row-2">
-                      <label className="field">
-                        <span>Delivery date *</span>
-                        <input
-                          type="date"
-                          required
-                          value={deliveryDate}
-                          onChange={(e) => setDeliveryDate(e.target.value)}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Preferred time</span>
-                        <input
-                          type="text"
-                          placeholder="e.g. 2:00 PM"
-                          value={deliveryTime}
-                          onChange={(e) => setDeliveryTime(e.target.value)}
-                        />
-                      </label>
-                    </div>
-                    <div className="row-2">
-                      <label className="field">
-                        <span>Charge to customer (RM)</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={deliveryChargeRM}
-                          onChange={(e) => setDeliveryChargeRM(e.target.value)}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Real delivery cost (RM, private)</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          value={deliveryCostRM}
-                          onChange={(e) => setDeliveryCostRM(e.target.value)}
-                        />
-                      </label>
-                    </div>
+                    <label className="field">
+                      <span>WhatsApp phone (optional)</span>
+                      <input
+                        type="tel"
+                        placeholder="e.g. 012-3456789"
+                        value={newCustomerPhone}
+                        onChange={(e) => setNewCustomerPhone(e.target.value)}
+                      />
+                    </label>
                   </div>
+                ) : (
+                  <label className="field">
+                    <span>Select saved customer</span>
+                    <select
+                      value={customerId}
+                      onChange={(e) => setCustomerId(e.target.value)}
+                      required
+                    >
+                      {customers.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                          {c.phone ? ` (${c.phone})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 )}
               </>
             )}
 
+            <label className="field">
+              <span>Order date</span>
+              <input
+                type="date"
+                value={orderDate}
+                onChange={(e) => setOrderDate(e.target.value)}
+                required
+              />
+            </label>
+          </section>
+
+          <section className="card stack">
+            <div className="section-head" style={{ marginBottom: 0 }}>
+              <h2>Products</h2>
+              <button type="button" className="btn btn-sm" onClick={addLine}>
+                + Add product
+              </button>
+            </div>
+
+            {lines.map((line) => {
+              const prod = productMap.get(Number(line.product_id));
+              const qtyNum = Number(line.qty);
+              const suggested =
+                prod && Number.isInteger(qtyNum) && qtyNum >= 1
+                  ? Math.ceil(qtyNum / prod.jars_per_batch)
+                  : null;
+              return (
+                <div key={line.key} className="line-box">
+                  <div className="line-grid">
+                    <label className="field">
+                      <span>Product</span>
+                      <select
+                        value={line.product_id}
+                        onChange={(e) => updateLine(line.key, { product_id: e.target.value })}
+                        required
+                      >
+                        {products.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({formatRM(p.price_sen)})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="field">
+                      <span>Qty (jars)</span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={line.qty}
+                        onChange={(e) => updateLine(line.key, { qty: e.target.value })}
+                        required
+                      />
+                    </label>
+
+                    <label className="field">
+                      <span>Unit price (RM)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={line.unit_price_rm}
+                        onChange={(e) => updateLine(line.key, { unit_price_rm: e.target.value })}
+                        required
+                      />
+                    </label>
+                  </div>
+                  <div className="line-foot">
+                    <span className="muted" style={{ fontSize: "0.8125rem" }}>
+                      {suggested !== null
+                        ? `Suggested: ${suggested} dough batch${suggested === 1 ? "" : "es"} (${
+                            prod ? suggested * prod.jars_per_batch : 0
+                          } jars)`
+                        : "Select product & quantity"}
+                    </span>
+                    {lines.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => removeLine(line.key)}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+
+          {!isWalkIn && (
+            <section className="card stack">
+              <h2 style={{ marginBottom: 0 }}>Fulfilment</h2>
+              <div className="segmented" role="radiogroup" aria-label="Fulfilment">
+                <button
+                  type="button"
+                  className={`seg-btn ${fulfilment === "pickup" ? "seg-btn-active" : ""}`}
+                  onClick={() => setFulfilment("pickup")}
+                >
+                  Pickup
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${fulfilment === "delivery" ? "seg-btn-active" : ""}`}
+                  onClick={() => setFulfilment("delivery")}
+                >
+                  Delivery
+                </button>
+              </div>
+
+              {fulfilment === "delivery" && (
+                <div className="stack">
+                  <label className="field">
+                    <span>Delivery address *</span>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Full delivery address"
+                      value={address}
+                      onChange={(e) => setAddress(e.target.value)}
+                    />
+                  </label>
+                  <div className="row-2">
+                    <label className="field">
+                      <span>Delivery date *</span>
+                      <input
+                        type="date"
+                        required
+                        value={deliveryDate}
+                        onChange={(e) => setDeliveryDate(e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Preferred time</span>
+                      <input
+                        type="text"
+                        placeholder="e.g. 2:00 PM"
+                        value={deliveryTime}
+                        onChange={(e) => setDeliveryTime(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div className="row-2">
+                    <label className="field">
+                      <span>Charge to customer (RM)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={deliveryChargeRM}
+                        onChange={(e) => setDeliveryChargeRM(e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Real delivery cost (RM, private)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={deliveryCostRM}
+                        onChange={(e) => setDeliveryCostRM(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          <section className="card stack">
             <label className="field">
               <span>Note (optional)</span>
               <input
@@ -633,13 +697,45 @@ export function OrdersPage() {
 
             <div className="actions">
               <button type="submit" className="btn btn-primary" disabled={saving}>
-                {saving ? "Saving..." : walkInQuick ? "Save Walk-in Sale" : "Save Order"}
+                {saving ? "Saving..." : isWalkIn ? "Save Walk-in Sale" : "Save Order"}
               </button>
-              <button type="button" className="btn btn-ghost" onClick={() => setShowForm(false)}>
+              <button type="button" className="btn btn-ghost" onClick={() => setView("list")}>
                 Cancel
               </button>
             </div>
-          </form>
+          </section>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <div className="toolbar">
+        <button
+          type="button"
+          className="btn btn-primary"
+          onClick={() => openNewOrderPage("new")}
+          disabled={products.length === 0}
+        >
+          + New Order
+        </button>
+        <button
+          type="button"
+          className="btn"
+          onClick={() => openNewOrderPage("walkin")}
+          disabled={products.length === 0}
+        >
+          + Walk-in Sale
+        </button>
+      </div>
+
+      {products.length === 0 && (
+        <section className="card">
+          <p className="muted">
+            Add at least one active product under <strong>More → Products</strong> before recording
+            orders.
+          </p>
         </section>
       )}
 
@@ -781,7 +877,8 @@ export function OrdersPage() {
                       <div className="sub-box">
                         <div className="section-head" style={{ marginBottom: 6 }}>
                           <strong style={{ fontSize: "0.8125rem" }}>
-                            Payments ({formatRM(detail.total_paid_sen)} / {formatRM(detail.total_sen)})
+                            Payments ({formatRM(detail.total_paid_sen)} /{" "}
+                            {formatRM(detail.total_sen)})
                           </strong>
                           <span className="muted" style={{ fontSize: "0.8125rem" }}>
                             Balance: {formatRM(detail.balance_sen)}

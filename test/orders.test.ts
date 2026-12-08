@@ -238,4 +238,20 @@ describe("Phase 3: Orders, Payments, and Delivery API", () => {
     expect(order.payment_status).toBe("paid");
     expect(order.status).toBe("completed");
   });
+
+  it("creates a new customer inline when new_customer is passed in POST /api/orders", async () => {
+    const env = createTestEnv();
+    const { product } = await seedProductAndCustomer(env);
+
+    const res = await jsonReq(env, "/api/orders", "POST", {
+      new_customer: { name: "Puan Salmah", phone: "019-8887766" },
+      order_date: "2026-12-08",
+      items: [{ product_id: product.id, qty: 4 }],
+    });
+    expect(res.status).toBe(201);
+    const order = res.data.order as Record<string, unknown>;
+    expect(order.customer_name).toBe("Puan Salmah");
+    expect(order.customer_phone).toBe("019-8887766");
+    expect(order.total_sen).toBe(3200);
+  });
 });
