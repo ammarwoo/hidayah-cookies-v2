@@ -22,7 +22,7 @@
     {
       "binding": "DB",
       "database_name": "hidayah-cookies-v2",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "d8ff18e6-f516-4ffc-9d19-753593cd1724",
       "migrations_dir": "migrations"
     }
   ],
