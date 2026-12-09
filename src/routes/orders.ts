@@ -20,7 +20,9 @@ import {
 } from "../lib/stock";
 import type { AppEnv } from "../types";
 import { ensureWalkInCustomer } from "./customers";
+import { getIngredientSummary } from "./ingredients";
 import type { ProductRow } from "./products";
+import { fetchProductRecipeDetail } from "./recipes";
 
 type OrderRow = {
   id: number;
@@ -62,6 +64,11 @@ type OrderItemRow = {
   qty_to_bake: number;
   actual_bottles_produced: number | null;
   excess_to_ready_stock: number;
+  dough_batches_baked: number;
+  ingredient_cost_sen: number;
+  packaging_cost_sen: number;
+  production_cost_sen: number;
+  cost_per_jar_sen: number;
   qty_sold: number | null;
   qty_tester: number;
   qty_returned: number;
@@ -787,8 +794,11 @@ ordersRoutes.patch("/:id", async (c) => {
 });
 
 /**
- * End-of-Day: record actual bottles produced from the oven for an order's batch items.
- * - For Customer/Event orders: excess bottles (actual - qty_to_bake) go into Ready-stock automatically.
+ * End-of-Day: record actual dough batches baked & actual bottles produced on an order.
+ * - Automatically calculates Ingredient Cost (dough_batches_baked x recipe per_batch)
+ *   and Packaging Cost (actual_bottles x recipe per_jar), deducts from raw-material stock,
+ *   and freezes cost_per_jar_sen on the order item.
+ * - For Customer/Event orders: excess bottles (actual - qty_to_bake) go into Ready-stock.
  * - For Ready-stock restock orders: all actual bottles go straight into Ready-stock and order completes.
  */
 ordersRoutes.post("/:id/record-output", async (c) => {
@@ -817,7 +827,7 @@ ordersRoutes.post("/:id/record-output", async (c) => {
     return c.json({ error: "Provide actual bottles produced for each item" }, 400);
   }
 
-  const inputMap = new Map<number, number>();
+  const inputMap = new Map<number, { actual_bottles: number; dough_batches_baked?: number }>();
   for (const raw of body.items as Record<string, unknown>[]) {
     const itemId = Number(raw.order_item_id);
     const actual = Number(raw.actual_bottles);
@@ -825,10 +835,19 @@ ordersRoutes.post("/:id/record-output", async (c) => {
     if (!isNonNegativeInt(actual)) {
       return c.json({ error: "Actual bottles must be 0 or more" }, 400);
     }
-    inputMap.set(itemId, actual);
+    let batchesBaked: number | undefined;
+    if (raw.dough_batches_baked !== undefined) {
+      const b = Number(raw.dough_batches_baked);
+      if (!isNonNegativeInt(b)) {
+        return c.json({ error: "Dough batches baked must be 0 or more" }, 400);
+      }
+      batchesBaked = b;
+    }
+    inputMap.set(itemId, { actual_bottles: actual, dough_batches_baked: batchesBaked });
   }
 
   const statements: D1PreparedStatement[] = [];
+  const warnings: string[] = [];
   let totalAddedToReadyStock = 0;
 
   for (const item of existing.items) {
@@ -837,33 +856,98 @@ ordersRoutes.post("/:id/record-output", async (c) => {
       return c.json({ error: `Output already recorded for ${item.product_name}` }, 400);
     }
 
-    const actual = inputMap.get(item.id)!;
+    const inp = inputMap.get(item.id)!;
+    const actual = inp.actual_bottles;
+    const batchesBaked = inp.dough_batches_baked ?? item.batches_to_bake;
     const isRestockOrder = existing.channel === "showroom";
     const toReadyStock = isRestockOrder ? actual : Math.max(0, actual - item.qty_to_bake);
+
+    // Calculate Ingredient + Packaging costs from product's current recipe & deduct raw materials
+    let ingredientCostSen = 0;
+    let packagingCostSen = 0;
+
+    const recipeDetail = await fetchProductRecipeDetail(c.env.DB, item.product_id);
+    const currentRecipe = recipeDetail?.current_version ?? null;
+
+    if (currentRecipe && (batchesBaked > 0 || actual > 0)) {
+      for (const ri of currentRecipe.items) {
+        const qtyUsed = ri.basis === "per_batch" ? ri.qty * batchesBaked : ri.qty * actual;
+        if (qtyUsed <= 0) continue;
+
+        const ingSummary = await getIngredientSummary(c.env.DB, ri.ingredient_id);
+        const unitCostSen = ingSummary?.avg_cost_sen_per_unit ?? 0;
+        const lineCostSen = Math.round(qtyUsed * unitCostSen);
+
+        if (ri.basis === "per_batch") {
+          ingredientCostSen += lineCostSen;
+        } else {
+          packagingCostSen += lineCostSen;
+        }
+
+        const projected = (ingSummary?.stock_qty ?? 0) - qtyUsed;
+        if (projected < 0) {
+          warnings.push(
+            `${ri.ingredient_name}: stock is now ${projected} ${ri.base_unit} (negative stock).`,
+          );
+        }
+
+        statements.push(
+          c.env.DB.prepare(
+            `INSERT INTO ingredient_movements
+               (ingredient_id, moved_at, qty, value_sen, type, note)
+             VALUES (?, ?, ?, ?, 'batch_use', ?)`,
+          ).bind(
+            ri.ingredient_id,
+            recordedAt,
+            -qtyUsed,
+            -lineCostSen,
+            `Order #${id} (${item.product_name}: ${batchesBaked}b / ${actual} jars)`,
+          ),
+        );
+      }
+    }
+
+    const productionCostSen = ingredientCostSen + packagingCostSen;
+    const costPerJarSen = actual > 0 ? Math.round(productionCostSen / actual) : 0;
 
     statements.push(
       c.env.DB.prepare(
         `UPDATE order_items
-         SET actual_bottles_produced = ?, excess_to_ready_stock = ?
+         SET actual_bottles_produced = ?,
+             excess_to_ready_stock = ?,
+             dough_batches_baked = ?,
+             ingredient_cost_sen = ?,
+             packaging_cost_sen = ?,
+             production_cost_sen = ?,
+             cost_per_jar_sen = ?
          WHERE id = ?`,
-      ).bind(actual, toReadyStock, item.id),
+      ).bind(
+        actual,
+        toReadyStock,
+        batchesBaked,
+        ingredientCostSen,
+        packagingCostSen,
+        productionCostSen,
+        costPerJarSen,
+        item.id,
+      ),
     );
 
     if (toReadyStock > 0) {
       totalAddedToReadyStock += toReadyStock;
       const summary = await getProductStockSummary(c.env.DB, item.product_id);
-      const avgCost = summary?.avg_cost_per_jar_sen ?? 0;
+      const unitValSen = costPerJarSen > 0 ? costPerJarSen : (summary?.avg_cost_per_jar_sen ?? 0);
       statements.push(
         c.env.DB.prepare(
           `INSERT INTO stock_movements (product_id, moved_at, qty, value_sen, type, reason, note, order_id)
-           VALUES (?, ?, ?, ?, 'adjustment', 'recount', ?, ?)`,
+           VALUES (?, ?, ?, ?, 'production', 'recount', ?, ?)`,
         ).bind(
           item.product_id,
           recordedAt,
           toReadyStock,
-          Math.round(toReadyStock * avgCost),
+          Math.round(toReadyStock * unitValSen),
           isRestockOrder
-            ? `Ready-stock batch completed (Order #${id})`
+            ? `Ready-stock batch completed (Order #${id}, ${batchesBaked}b)`
             : `Excess bottles from Order #${id} (${actual} made, ${item.qty_to_bake} for order)`,
           id,
         ),
@@ -892,7 +976,7 @@ ordersRoutes.post("/:id/record-output", async (c) => {
   await c.env.DB.batch(statements);
 
   const order = await fetchOrderDetail(c.env.DB, id);
-  return c.json({ order, added_to_ready_stock: totalAddedToReadyStock });
+  return c.json({ order, added_to_ready_stock: totalAddedToReadyStock, warnings });
 });
 
 /**
