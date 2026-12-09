@@ -41,12 +41,24 @@ const STOCK_SUMMARY_SQL = `
          p.is_active,
          COALESCE((SELECT SUM(sm.qty) FROM stock_movements sm WHERE sm.product_id = p.id), 0) AS stock_qty,
          COALESCE((SELECT SUM(sm.value_sen) FROM stock_movements sm WHERE sm.product_id = p.id), 0) AS stock_value_sen,
-         (
-           SELECT pb.cost_per_jar_sen
-           FROM production_batches pb
-           WHERE pb.product_id = p.id AND pb.status = 'completed'
-           ORDER BY pb.batch_date DESC, pb.id DESC
-           LIMIT 1
+         COALESCE(
+           (
+             SELECT oi.cost_per_jar_sen
+             FROM order_items oi
+             JOIN orders o ON o.id = oi.order_id
+             WHERE oi.product_id = p.id
+               AND oi.actual_bottles_produced IS NOT NULL
+               AND oi.cost_per_jar_sen > 0
+             ORDER BY o.target_date DESC, oi.id DESC
+             LIMIT 1
+           ),
+           (
+             SELECT pb.cost_per_jar_sen
+             FROM production_batches pb
+             WHERE pb.product_id = p.id AND pb.status = 'completed'
+             ORDER BY pb.batch_date DESC, pb.id DESC
+             LIMIT 1
+           )
          ) AS last_batch_cost_per_jar_sen
   FROM products p
 `;
@@ -135,13 +147,21 @@ export async function deductStockForCompletedOrder(
 
     const summary = await getProductStockSummary(db, item.product_id);
     const avgCost = summary?.avg_cost_per_jar_sen ?? null;
-    const valueSen = avgCost !== null ? -Math.round(qty * avgCost) : 0;
+    const prevQty = summary?.stock_qty ?? 0;
+    const prevVal = summary?.stock_value_sen ?? 0;
+    // If this deduction empties stock to exact 0, clear exact remaining stock_value_sen so no 1-sen drift lingers
+    const valueSen =
+      prevQty === qty && prevVal >= 0
+        ? -prevVal
+        : avgCost !== null
+          ? -Math.round(qty * avgCost)
+          : 0;
 
     if (avgCost === null) {
       warnings.push(`${item.product_name}: no production cost recorded yet (cost flagged as unknown).`);
     }
 
-    const newStock = (summary?.stock_qty ?? 0) - qty;
+    const newStock = prevQty - qty;
     if (newStock < 0) {
       warnings.push(`${item.product_name}: stock is now ${newStock} jars (negative stock).`);
     }

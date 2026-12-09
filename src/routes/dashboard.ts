@@ -62,7 +62,7 @@ dashboardRoutes.get("/", async (c) => {
   const moneyReceivedSen = Number(payRow?.total_sen ?? 0);
 
   // 5. Sold items & COGS + tester wastage for this month
-  const { results: monthItems } = await c.env.DB.prepare(
+    const { results: monthItems } = await c.env.DB.prepare(
     `SELECT oi.product_id,
             o.channel,
             o.is_settled,
@@ -71,7 +71,8 @@ dashboardRoutes.get("/", async (c) => {
             oi.qty_tester,
             oi.unit_price_sen,
             oi.cost_per_jar_sen,
-            oi.production_cost_sen
+            oi.production_cost_sen,
+            oi.actual_bottles_produced
      FROM order_items oi
      JOIN orders o ON o.id = oi.order_id
      WHERE o.status != 'cancelled'
@@ -88,6 +89,7 @@ dashboardRoutes.get("/", async (c) => {
       unit_price_sen: number;
       cost_per_jar_sen: number;
       production_cost_sen: number;
+      actual_bottles_produced: number | null;
     }>();
 
   type ProdAgg = {
@@ -99,10 +101,16 @@ dashboardRoutes.get("/", async (c) => {
 
   let totalCogsSen = 0;
   let testerWastageSen = 0;
+  let burntBatchWastageSen = 0;
   let orderBakingCostSen = 0;
 
   for (const it of monthItems) {
     orderBakingCostSen += Number(it.production_cost_sen ?? 0);
+
+    // If an entire batch produced 0 usable bottles (e.g. burnt), count its full production cost as wastage
+    if (it.actual_bottles_produced === 0 && Number(it.production_cost_sen ?? 0) > 0) {
+      burntBatchWastageSen += Number(it.production_cost_sen);
+    }
 
     const stock = stockMap.get(it.product_id);
     const unitCostSen =
@@ -160,7 +168,8 @@ dashboardRoutes.get("/", async (c) => {
     .first<{ total_sen: number }>();
   const finishedGoodsWastageSen = Number(fgWastageRow?.total_sen ?? 0);
 
-  const totalWastageSen = testerWastageSen + ingredientWastageSen + finishedGoodsWastageSen;
+  const totalWastageSen =
+    testerWastageSen + burntBatchWastageSen + ingredientWastageSen + finishedGoodsWastageSen;
 
   // 7. Monthly direct labour, production overhead, and other selling costs
   const labourRow = await c.env.DB.prepare(

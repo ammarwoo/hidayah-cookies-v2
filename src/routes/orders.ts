@@ -679,6 +679,12 @@ ordersRoutes.patch("/:id", async (c) => {
     if (!isOrderStatus(body.status)) {
       return c.json({ error: "Invalid order status" }, 400);
     }
+    if (body.status === "cancelled" && existing.is_settled === 1) {
+      return c.json(
+        { error: "Settled Event orders cannot be cancelled (unsold jars were already returned)." },
+        400,
+      );
+    }
     status = body.status;
   }
 
@@ -785,8 +791,34 @@ ordersRoutes.patch("/:id", async (c) => {
   if (existing.status !== "completed" && status === "completed" && existing.channel !== "showroom") {
     warnings = await deductStockForCompletedOrder(c.env.DB, id);
   } else if (status === "cancelled") {
-    // Restores stock if order was completed OR had jars reserved from Ready-stock on save
+    // 1. Restore any stock deducted on completion or reserved from Ready-stock on save
     await restoreStockForCancelledOrder(c.env.DB, id);
+
+    // 2. If this Customer/Event order was already freshly baked (actual_bottles_produced recorded)
+    //    and had NOT been handed over yet, move those freshly baked bottles into Ready-stock so they don't vanish!
+    if (existing.channel !== "showroom" && existing.status !== "completed") {
+      for (const it of existing.items) {
+        if (it.actual_bottles_produced !== null && it.qty_to_bake > 0) {
+          const salvaged = Math.min(it.actual_bottles_produced, it.qty_to_bake);
+          if (salvaged > 0) {
+            const unitVal = it.cost_per_jar_sen > 0 ? it.cost_per_jar_sen : 0;
+            await c.env.DB.prepare(
+              `INSERT INTO stock_movements (product_id, moved_at, qty, value_sen, type, reason, note, order_id)
+               VALUES (?, ?, ?, ?, 'adjustment', 'recount', ?, ?)`,
+            )
+              .bind(
+                it.product_id,
+                todayMY(),
+                salvaged,
+                Math.round(salvaged * unitVal),
+                `Baked bottles moved to Ready-stock after Order #${id} cancelled`,
+                id,
+              )
+              .run();
+          }
+        }
+      }
+    }
   }
 
   const order = await fetchOrderDetail(c.env.DB, id);
