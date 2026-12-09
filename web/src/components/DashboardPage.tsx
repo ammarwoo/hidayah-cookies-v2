@@ -39,17 +39,34 @@ type DashboardData = {
     ready_stock_qty: number;
     inventory_value_sen: number;
   }[];
-  negative_alerts: { kind: string; name: string; qty: number; unit: string }[];
-  price_trends: {
+  customer_orders: {
     id: number;
-    purchase_date: string;
-    ingredient_name: string;
-    base_unit: string;
-    supplier: string;
-    qty: number;
-    total_price_sen: number;
-    unit_cost_rm: number;
+    customer_name: string;
+    customer_phone: string;
+    target_date: string;
+    fulfilment: "pickup" | "delivery";
+    status: "new" | "in_progress" | "ready" | "completed" | "cancelled";
+    total_sen: number;
+    total_paid_sen: number;
+    balance_sen: number;
+    payment_status: "unpaid" | "deposit" | "paid";
+    items: { product_name: string; qty: number }[];
   }[];
+  negative_alerts: { kind: string; name: string; qty: number; unit: string }[];
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  new: "New",
+  in_progress: "In progress",
+  ready: "Ready",
+  completed: "Completed",
+  cancelled: "Cancelled",
+};
+
+const PAYMENT_LABELS: Record<string, string> = {
+  unpaid: "Unpaid",
+  deposit: "Deposit paid",
+  paid: "Paid in full",
 };
 
 function currentMonthMY(): string {
@@ -275,6 +292,78 @@ export function DashboardPage() {
             </section>
           </div>
 
+          {/* Customer Orders for this month */}
+          <section className="table-card">
+            <div className="table-toolbar">
+              <div>
+                <strong style={{ fontSize: "0.95rem" }}>
+                  Customer Orders ({data.customer_orders.length})
+                </strong>
+                <div className="muted" style={{ fontSize: "0.75rem" }}>
+                  Non-cancelled customer orders for {month}.
+                </div>
+              </div>
+            </div>
+
+            {data.customer_orders.length === 0 ? (
+              <p className="muted" style={{ padding: 16 }}>
+                No customer orders in {month}.
+              </p>
+            ) : (
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Products</th>
+                      <th>Fulfilment</th>
+                      <th>Target Date</th>
+                      <th className="td-num">Total</th>
+                      <th>Payment</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.customer_orders.map((o) => (
+                      <tr key={o.id} style={{ cursor: "default" }}>
+                        <td>
+                          <strong>{o.customer_name}</strong>
+                          <div className="muted" style={{ fontSize: "0.75rem" }}>
+                            #{o.id}
+                            {o.customer_phone ? ` · ${o.customer_phone}` : ""}
+                          </div>
+                        </td>
+                        <td>
+                          {o.items.map((it) => `${it.qty}× ${it.product_name}`).join(", ")}
+                        </td>
+                        <td>{o.fulfilment === "delivery" ? "Delivery" : "Pickup"}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>{o.target_date}</td>
+                        <td className="td-num">
+                          <strong>{formatRM(o.total_sen)}</strong>
+                          {o.balance_sen > 0 && (
+                            <div className="bal-due" style={{ fontSize: "0.7rem" }}>
+                              Due {formatRM(o.balance_sen)}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <span className={`badge badge-pay-${o.payment_status}`}>
+                            {PAYMENT_LABELS[o.payment_status]}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`badge badge-status-${o.status}`}>
+                            {STATUS_LABELS[o.status]}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
           {/* Product Profitability & Best Sellers */}
           <section className="table-card">
             <div className="table-toolbar">
@@ -339,55 +428,6 @@ export function DashboardPage() {
                         <td className="td-num">{formatRM(p.revenue_sen)}</td>
                         <td className="td-num">{p.ready_stock_qty} jars</td>
                         <td className="td-num">{formatRM(p.inventory_value_sen)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          {/* Recent Ingredient Price Trends */}
-          <section className="table-card">
-            <div className="table-toolbar">
-              <strong style={{ fontSize: "0.95rem" }}>Recent Ingredient & Packaging Price History</strong>
-              <span className="muted" style={{ fontSize: "0.8rem" }}>
-                Latest {data.price_trends.length} active purchases
-              </span>
-            </div>
-
-            {data.price_trends.length === 0 ? (
-              <p className="muted" style={{ padding: 16 }}>
-                No ingredient purchases recorded yet.
-              </p>
-            ) : (
-              <div className="table-scroll">
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th>Date</th>
-                      <th>Item</th>
-                      <th>Supplier</th>
-                      <th className="td-num">Qty</th>
-                      <th className="td-num">Total Paid</th>
-                      <th className="td-num">Unit Cost</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.price_trends.map((t) => (
-                      <tr key={t.id} style={{ cursor: "default" }}>
-                        <td style={{ whiteSpace: "nowrap" }}>{t.purchase_date}</td>
-                        <td>
-                          <strong>{t.ingredient_name}</strong>
-                        </td>
-                        <td>{t.supplier || "—"}</td>
-                        <td className="td-num">
-                          {t.qty.toLocaleString("en-MY")} {t.base_unit}
-                        </td>
-                        <td className="td-num">{formatRM(t.total_price_sen)}</td>
-                        <td className="td-num">
-                          RM{t.unit_cost_rm.toFixed(4)} / {t.base_unit}
-                        </td>
                       </tr>
                     ))}
                   </tbody>

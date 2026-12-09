@@ -224,12 +224,75 @@ dashboardRoutes.get("/", async (c) => {
         cogs_sen: agg.cogs_sen,
         total_gross_profit_sen: agg.revenue_sen - agg.cogs_sen,
         ready_stock_qty: s.stock_qty,
-        inventory_value_sen: s.stock_value_sen,
+        inventory_value_sen: s.stock_qty === 0 ? 0 : s.stock_value_sen,
       };
     })
     .sort((a, b) => b.jars_sold - a.jars_sold || a.product_name.localeCompare(b.product_name));
 
-  // 10. Negative stock alerts (both raw materials and finished goods)
+  // 10. Customer Orders for this month (so owner sees customer orders right on the Dashboard)
+  const { results: custOrderRows } = await c.env.DB.prepare(
+    `SELECT o.id,
+            c.name AS customer_name,
+            c.phone AS customer_phone,
+            o.target_date,
+            o.fulfilment,
+            o.status,
+            o.total_sen,
+            COALESCE((SELECT SUM(p.amount_sen) FROM payments p WHERE p.order_id = o.id), 0) AS total_paid_sen
+     FROM orders o
+     JOIN customers c ON c.id = o.customer_id
+     WHERE o.channel = 'customer'
+       AND o.status != 'cancelled'
+       AND substr(o.target_date, 1, 7) = ?
+     ORDER BY o.target_date DESC, o.id DESC`,
+  )
+    .bind(month)
+    .all<{
+      id: number;
+      customer_name: string;
+      customer_phone: string;
+      target_date: string;
+      fulfilment: string;
+      status: string;
+      total_sen: number;
+      total_paid_sen: number;
+    }>();
+
+  const custOrderIds = custOrderRows.map((r) => r.id);
+  const custItemsByOrder = new Map<number, { product_name: string; qty: number }[]>();
+  if (custOrderIds.length > 0) {
+    const placeholders = custOrderIds.map(() => "?").join(",");
+    const { results: cItems } = await c.env.DB.prepare(
+      `SELECT oi.order_id, pr.name AS product_name, oi.qty
+       FROM order_items oi
+       JOIN products pr ON pr.id = oi.product_id
+       WHERE oi.order_id IN (${placeholders})
+       ORDER BY oi.id ASC`,
+    )
+      .bind(...custOrderIds)
+      .all<{ order_id: number; product_name: string; qty: number }>();
+
+    for (const it of cItems) {
+      const list = custItemsByOrder.get(it.order_id) ?? [];
+      list.push({ product_name: it.product_name, qty: Number(it.qty) });
+      custItemsByOrder.set(it.order_id, list);
+    }
+  }
+
+  const customerOrders = custOrderRows.map((o) => {
+    const paid = Number(o.total_paid_sen ?? 0);
+    const total = Number(o.total_sen ?? 0);
+    const paymentStatus = paid <= 0 ? "unpaid" : paid < total ? "deposit" : "paid";
+    return {
+      ...o,
+      total_paid_sen: paid,
+      balance_sen: Math.max(0, total - paid),
+      payment_status: paymentStatus,
+      items: custItemsByOrder.get(o.id) ?? [],
+    };
+  });
+
+  // 11. Negative stock alerts (both raw materials and finished goods)
   const { results: negIngredients } = await c.env.DB.prepare(
     `SELECT i.id, i.name, i.base_unit,
             COALESCE((SELECT SUM(m.qty) FROM ingredient_movements m WHERE m.ingredient_id = i.id), 0) AS stock_qty
@@ -245,25 +308,6 @@ dashboardRoutes.get("/", async (c) => {
       .filter((s) => s.is_active === 1 && s.stock_qty < 0)
       .map((s) => ({ kind: "ready_stock", name: s.product_name, qty: s.stock_qty, unit: "jars" })),
   ];
-
-  // 11. Recent ingredient price trends (latest 20 active purchases)
-  const { results: priceTrends } = await c.env.DB.prepare(
-    `SELECT p.id, p.purchase_date, i.name AS ingredient_name, i.base_unit,
-            p.supplier, p.qty, p.total_price_sen
-     FROM ingredient_purchases p
-     JOIN ingredients i ON i.id = p.ingredient_id
-     WHERE p.status = 'active'
-     ORDER BY p.purchase_date DESC, p.id DESC
-     LIMIT 20`,
-  ).all<{
-    id: number;
-    purchase_date: string;
-    ingredient_name: string;
-    base_unit: string;
-    supplier: string;
-    qty: number;
-    total_price_sen: number;
-  }>();
 
   return c.json({
     month,
@@ -290,10 +334,7 @@ dashboardRoutes.get("/", async (c) => {
       other_selling_sen: otherSellingSen,
     },
     products: productProfitability,
+    customer_orders: customerOrders,
     negative_alerts: negativeAlerts,
-    price_trends: priceTrends.map((p) => ({
-      ...p,
-      unit_cost_rm: Number((p.total_price_sen / 100 / p.qty).toFixed(4)),
-    })),
   });
 });
