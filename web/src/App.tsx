@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CostsPage } from "./components/CostsPage";
 import { CustomersPage } from "./components/CustomersPage";
+import { DashboardPage } from "./components/DashboardPage";
 import { OrdersPage } from "./components/OrdersPage";
 import { ProductsHubPage } from "./components/ProductsHubPage";
 import { ReadyStockPage } from "./components/ReadyStockPage";
@@ -65,21 +66,7 @@ export function App() {
           </div>
         );
       case "dashboard":
-        return (
-          <div className="stack">
-            <div className="portal-header">
-              <div>
-                <p className="portal-eyebrow">Overview</p>
-                <h2 className="portal-title">Dashboard</h2>
-              </div>
-            </div>
-            <section className="card">
-              <p className="muted">
-                Monthly profit, cost analysis, and Power BI Excel export are next up.
-              </p>
-            </section>
-          </div>
-        );
+        return <DashboardPage />;
     }
   }
 
