@@ -1,9 +1,8 @@
 import { useState } from "react";
 import { IngredientsPage } from "./IngredientsPage";
 import { ProductsPage } from "./ProductsPage";
-import { RecipesPage } from "./RecipesPage";
 
-type SubTab = "products" | "recipes" | "materials";
+type SubTab = "products" | "materials";
 
 export function ProductsHubPage() {
   const [sub, setSub] = useState<SubTab>("products");
@@ -15,7 +14,8 @@ export function ProductsHubPage() {
           <p className="portal-eyebrow">Products & Costing</p>
           <h2 className="portal-title">Products</h2>
           <p className="portal-sub">
-            Manage cookie products, 1-dough-batch recipes, and raw material & packaging costs.
+            Click any product card to edit its 1-dough-batch recipe, packaging, selling price, and
+            live profit per bottle.
           </p>
         </div>
       </div>
@@ -28,16 +28,7 @@ export function ProductsHubPage() {
           className={`seg-btn ${sub === "products" ? "seg-btn-active" : ""}`}
           onClick={() => setSub("products")}
         >
-          Products
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sub === "recipes"}
-          className={`seg-btn ${sub === "recipes" ? "seg-btn-active" : ""}`}
-          onClick={() => setSub("recipes")}
-        >
-          Recipes (1 Dough Batch)
+          Products & Recipes
         </button>
         <button
           type="button"
@@ -50,13 +41,7 @@ export function ProductsHubPage() {
         </button>
       </div>
 
-      {sub === "products" ? (
-        <ProductsPage />
-      ) : sub === "recipes" ? (
-        <RecipesPage />
-      ) : (
-        <IngredientsPage />
-      )}
+      {sub === "products" ? <ProductsPage /> : <IngredientsPage />}
     </div>
   );
 }
