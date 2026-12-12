@@ -31,8 +31,8 @@
   "vars": {
     "ENVIRONMENT": "production",
     "ALLOWED_EMAIL": "sayammar81@gmail.com",
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": ""
+    "ACCESS_TEAM_DOMAIN": "https://ammarent.cloudflareaccess.com",
+    "ACCESS_AUD": "7aaf95d8acd8c80236a6e1e4f5c19cf458aedc9d7cb042b89d0d3f866314b6f4"
   },
 
   "observability": {
