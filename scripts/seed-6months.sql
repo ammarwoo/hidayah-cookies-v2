@@ -167,6 +167,8 @@ INSERT INTO ingredient_purchases (id, ingredient_id, supplier, purchase_date, qt
 INSERT INTO ingredient_movements (ingredient_id, moved_at, qty, value_sen, type, note, purchase_id) VALUES (9, '2026-12-02', 385, 7700, 'purchase', 'Purchase from Botol Plastik Shah Alam', 59);
 INSERT INTO ingredient_purchases (id, ingredient_id, supplier, purchase_date, qty, total_price_sen, status) VALUES (60, 10, 'PrintCepat MY', '2026-12-05', 385, 7700, 'active');
 INSERT INTO ingredient_movements (ingredient_id, moved_at, qty, value_sen, type, note, purchase_id) VALUES (10, '2026-12-05', 385, 7700, 'purchase', 'Purchase from PrintCepat MY', 60);
+INSERT INTO ingredient_purchases (id, ingredient_id, supplier, purchase_date, qty, total_price_sen, status) VALUES (61, 8, 'Botol Plastik Shah Alam', '2026-12-08', 600, 72000, 'active');
+INSERT INTO ingredient_movements (ingredient_id, moved_at, qty, value_sen, type, note, purchase_id) VALUES (8, '2026-12-08', 600, 72000, 'purchase', 'Restock Cookie Jar (350ml) from Botol Plastik Shah Alam', 61);
 INSERT INTO recipe_versions (id, product_id, version_no, note, is_current, created_at) VALUES (1, 1, 1, 'Standard Chocolate Chip recipe', 1, '2026-07-01 09:00:00');
 INSERT INTO recipe_version_items (version_id, ingredient_id, qty, basis) VALUES (1, 1, 1000, 'per_batch');
 INSERT INTO recipe_version_items (version_id, ingredient_id, qty, basis) VALUES (1, 2, 500, 'per_batch');
