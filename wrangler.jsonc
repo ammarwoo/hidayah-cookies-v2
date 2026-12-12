@@ -5,8 +5,9 @@
   "compatibility_date": "2026-12-08",
   "compatibility_flags": ["nodejs_compat"],
 
-  // Disable public *.workers.dev and preview URLs so nothing bypasses Cloudflare Access.
-  "workers_dev": false,
+  // Serve on the free *.workers.dev route (protected by Cloudflare Access).
+  // Keep preview URLs disabled so nothing bypasses Access.
+  "workers_dev": true,
   "preview_urls": false,
 
   // Static frontend. run_worker_first=true sends every request (pages too) through
