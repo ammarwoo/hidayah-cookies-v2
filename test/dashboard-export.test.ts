@@ -164,6 +164,21 @@ describe("Dashboard & Power BI Excel Export", () => {
     expect(prods[0].jars_sold).toBe(34);
     expect(prods[0].ready_stock_qty).toBe(11);
 
+    // Daily bar series (31 days in Dec) & 6-month line trend (Jul..Dec)
+    const daily = dash.data.daily_series as { day: number; sales_sen: number; money_received_sen: number }[];
+    expect(daily.length).toBe(31);
+    expect(daily[6].sales_sen).toBe(23200); // Dec 7 delivery target_date
+    expect(daily[4].money_received_sen).toBe(5000); // Dec 5 deposit
+    expect(daily[9].money_received_sen).toBe(18200); // Dec 10 balance
+    expect(daily[11].sales_sen).toBe(2400); // Dec 12 quick sale
+
+    const trend = dash.data.six_month_trend as { month: string; sales_sen: number; profit_sen: number }[];
+    expect(trend.length).toBe(6);
+    expect(trend[0].month).toBe("2026-07");
+    expect(trend[5].month).toBe("2026-12");
+    expect(trend[5].sales_sen).toBe(25600);
+    expect(trend[5].profit_sen).toBe(summary.matched_profit_sen);
+
     // 6. Verify Power BI Excel Export (.xlsx)
     const xlRes = await app.request("/api/export/excel", {}, env);
     expect(xlRes.status).toBe(200);

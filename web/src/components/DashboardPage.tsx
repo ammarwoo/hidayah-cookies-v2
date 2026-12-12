@@ -1,5 +1,12 @@
 import { useEffect, useState } from "react";
 import { formatRM } from "../lib/money";
+import {
+  CostDonutChart,
+  DailySalesBarChart,
+  SixMonthLineChart,
+  type DailyPoint,
+  type TrendPoint,
+} from "./DashboardCharts";
 
 type DashboardData = {
   month: string;
@@ -25,6 +32,8 @@ type DashboardData = {
     order_delivery_cost_sen: number;
     other_selling_sen: number;
   };
+  daily_series: DailyPoint[];
+  six_month_trend: TrendPoint[];
   products: {
     product_id: number;
     product_name: string;
@@ -119,7 +128,7 @@ export function DashboardPage() {
           <p className="portal-eyebrow">Overview</p>
           <h2 className="portal-title">Dashboard</h2>
           <p className="portal-sub">
-            Monthly profit, product margins, stock value, and Power BI Excel export ({month}).
+            Monthly profit, cost breakdown, trends, and Power BI Excel export ({month}).
           </p>
         </div>
 
@@ -202,7 +211,7 @@ export function DashboardPage() {
             </div>
           </div>
 
-          {/* Side-by-side Matched (Headline) & Cash-Style Profit */}
+          {/* Matched Monthly Profit + Graph 1: Monthly Cost Breakdown (Donut) */}
           <div className="row-2">
             <section className="card stack">
               <div className="section-head" style={{ marginBottom: 0 }}>
@@ -244,51 +253,75 @@ export function DashboardPage() {
                 <li>
                   <span>Delivery & other selling costs</span>
                   <span>
-                    −{formatRM(data.expenses.order_delivery_cost_sen + data.expenses.other_selling_sen)}
+                    −
+                    {formatRM(
+                      data.expenses.order_delivery_cost_sen + data.expenses.other_selling_sen,
+                    )}
                   </span>
                 </li>
               </ul>
             </section>
 
             <section className="card stack">
-              <div className="section-head" style={{ marginBottom: 0 }}>
-                <div>
-                  <span className="badge badge-muted">Cash View</span>
-                  <h2 style={{ marginTop: 6, marginBottom: 0 }}>Cash-Style Monthly Profit</h2>
-                </div>
-                <strong
-                  style={{
-                    fontSize: "1.45rem",
-                    color: data.summary.cash_profit_sen >= 0 ? "var(--ok-text)" : "var(--err-text)",
-                  }}
-                >
-                  {formatRM(data.summary.cash_profit_sen)}
-                </strong>
+              <div>
+                <h2 style={{ marginBottom: 2 }}>Monthly Cost Breakdown</h2>
+                <p className="muted" style={{ fontSize: "0.78rem" }}>
+                  Where your costs went in {month}
+                </p>
               </div>
-              <ul className="mini-list">
-                <li>
-                  <span>Money received ({month})</span>
-                  <strong>{formatRM(data.summary.money_received_sen)}</strong>
-                </li>
-                <li>
-                  <span>Raw materials & packaging bought</span>
-                  <span>−{formatRM(data.expenses.ingredients_purchased_sen)}</span>
-                </li>
-                <li>
-                  <span>Direct labour</span>
-                  <span>−{formatRM(data.expenses.labour_sen)}</span>
-                </li>
-                <li>
-                  <span>Production overhead</span>
-                  <span>−{formatRM(data.expenses.overhead_sen)}</span>
-                </li>
-                <li>
-                  <span>Delivery & other selling costs</span>
-                  <span>
-                    −{formatRM(data.expenses.order_delivery_cost_sen + data.expenses.other_selling_sen)}
-                  </span>
-                </li>
-              </ul>
+              <CostDonutChart
+                slices={[
+                  {
+                    label: "Ingredients & Packaging (COGS)",
+                    valueSen: data.expenses.cogs_sen,
+                    color: "#2563eb",
+                  },
+                  {
+                    label: "Direct Labour",
+                    valueSen: data.expenses.labour_sen,
+                    color: "#0ea5e9",
+                  },
+                  {
+                    label: "Production Overhead",
+                    valueSen: data.expenses.overhead_sen,
+                    color: "#f59e0b",
+                  },
+                  {
+                    label: "Delivery & Selling",
+                    valueSen:
+                      data.expenses.order_delivery_cost_sen + data.expenses.other_selling_sen,
+                    color: "#8b5cf6",
+                  },
+                  {
+                    label: "Wastage",
+                    valueSen: data.expenses.wastage_sen,
+                    color: "#ef4444",
+                  },
+                ]}
+              />
+            </section>
+          </div>
+
+          {/* Graph 2: Daily Sales vs Money Received (Bar) + Graph 4: 6-Month Trend (Line) */}
+          <div className="row-2">
+            <section className="card stack">
+              <div>
+                <h2 style={{ marginBottom: 2 }}>Daily Sales vs. Money Received</h2>
+                <p className="muted" style={{ fontSize: "0.78rem" }}>
+                  Day-by-day view for {month} (hover bars for exact RM)
+                </p>
+              </div>
+              <DailySalesBarChart data={data.daily_series} />
+            </section>
+
+            <section className="card stack">
+              <div>
+                <h2 style={{ marginBottom: 2 }}>6-Month Sales, Costs & Profit Trend</h2>
+                <p className="muted" style={{ fontSize: "0.78rem" }}>
+                  Month-over-month line chart ending {month}
+                </p>
+              </div>
+              <SixMonthLineChart data={data.six_month_trend} />
             </section>
           </div>
 

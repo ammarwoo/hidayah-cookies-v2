@@ -1,39 +1,63 @@
 import { Hono } from "hono";
 import { isValidMonth, todayMY } from "../lib/dates";
-import { listProductStockSummaries } from "../lib/stock";
+import { listProductStockSummaries, type ProductStockSummary } from "../lib/stock";
 import type { AppEnv } from "../types";
 
-export const dashboardRoutes = new Hono<AppEnv>();
+const SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
 
-dashboardRoutes.get("/", async (c) => {
-  const monthParam = (c.req.query("month") ?? "").trim();
-  const month = monthParam || todayMY().slice(0, 7);
-  if (!isValidMonth(month)) {
-    return c.json({ error: "Month must be YYYY-MM" }, 400);
+function previousMonths(endMonth: string, count: number): { month: string; label: string }[] {
+  const [yStr, mStr] = endMonth.split("-");
+  const endY = Number(yStr);
+  const endM = Number(mStr) - 1; // 0-indexed
+  const out: { month: string; label: string }[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    const dt = new Date(Date.UTC(endY, endM - i, 1));
+    const y = dt.getUTCFullYear();
+    const m = dt.getUTCMonth();
+    out.push({
+      month: `${y}-${String(m + 1).padStart(2, "0")}`,
+      label: SHORT_MONTHS[m],
+    });
   }
+  return out;
+}
 
-  // 1. Finished-goods stock summaries (gives ready stock qty, inventory value, and weighted avg cost/jar)
-  const stockSummaries = await listProductStockSummaries(c.env.DB);
-  const stockMap = new Map(stockSummaries.map((s) => [s.product_id, s]));
+function daysInMonth(month: string): number {
+  const [y, m] = month.split("-").map(Number);
+  return new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
 
-  // 2. Active orders count (overall currently open)
-  const activeRow = await c.env.DB.prepare(
-    "SELECT COUNT(*) AS cnt FROM orders WHERE status IN ('new', 'in_progress', 'ready')",
-  ).first<{ cnt: number }>();
-  const activeOrdersCount = Number(activeRow?.cnt ?? 0);
-
-  // 3. Monthly sales orders (non-cancelled customer orders OR settled events in this month)
-  const { results: salesOrders } = await c.env.DB.prepare(
-    `SELECT o.id, o.channel, o.total_sen, o.delivery_cost_sen, o.is_settled,
-            COALESCE((SELECT SUM(p.amount_sen) FROM payments p WHERE p.order_id = o.id), 0) AS total_paid_sen
-     FROM orders o
-     WHERE o.status != 'cancelled'
-       AND substr(o.target_date, 1, 7) = ?`,
-  )
+async function computeMonthMetrics(
+  db: D1Database,
+  month: string,
+  stockMap: Map<number, ProductStockSummary>,
+) {
+  const { results: salesOrders } = await db
+    .prepare(
+      `SELECT o.id, o.channel, o.target_date, o.total_sen, o.delivery_cost_sen, o.is_settled,
+              COALESCE((SELECT SUM(p.amount_sen) FROM payments p WHERE p.order_id = o.id), 0) AS total_paid_sen
+       FROM orders o
+       WHERE o.status != 'cancelled'
+         AND substr(o.target_date, 1, 7) = ?`,
+    )
     .bind(month)
     .all<{
       id: number;
       channel: string;
+      target_date: string;
       total_sen: number;
       delivery_cost_sen: number;
       is_settled: number;
@@ -43,6 +67,7 @@ dashboardRoutes.get("/", async (c) => {
   let salesSen = 0;
   let outstandingSen = 0;
   let orderDeliveryCostSen = 0;
+  const salesByDay = new Map<string, number>();
 
   for (const o of salesOrders) {
     orderDeliveryCostSen += Number(o.delivery_cost_sen ?? 0);
@@ -50,34 +75,40 @@ dashboardRoutes.get("/", async (c) => {
     if (countsAsSale) {
       salesSen += Number(o.total_sen);
       outstandingSen += Math.max(0, Number(o.total_sen) - Number(o.total_paid_sen));
+      salesByDay.set(o.target_date, (salesByDay.get(o.target_date) ?? 0) + Number(o.total_sen));
     }
   }
 
-  // 4. Money received (by payment date in Malaysia month)
-  const payRow = await c.env.DB.prepare(
-    "SELECT COALESCE(SUM(amount_sen), 0) AS total_sen FROM payments WHERE substr(paid_at, 1, 7) = ?",
-  )
+  const { results: monthPayments } = await db
+    .prepare("SELECT paid_at, amount_sen FROM payments WHERE substr(paid_at, 1, 7) = ?")
     .bind(month)
-    .first<{ total_sen: number }>();
-  const moneyReceivedSen = Number(payRow?.total_sen ?? 0);
+    .all<{ paid_at: string; amount_sen: number }>();
 
-  // 5. Sold items & COGS + tester wastage for this month
-    const { results: monthItems } = await c.env.DB.prepare(
-    `SELECT oi.product_id,
-            o.channel,
-            o.is_settled,
-            oi.qty,
-            oi.qty_sold,
-            oi.qty_tester,
-            oi.unit_price_sen,
-            oi.cost_per_jar_sen,
-            oi.production_cost_sen,
-            oi.actual_bottles_produced
-     FROM order_items oi
-     JOIN orders o ON o.id = oi.order_id
-     WHERE o.status != 'cancelled'
-       AND substr(o.target_date, 1, 7) = ?`,
-  )
+  let moneyReceivedSen = 0;
+  const receivedByDay = new Map<string, number>();
+  for (const p of monthPayments) {
+    const amt = Number(p.amount_sen ?? 0);
+    moneyReceivedSen += amt;
+    receivedByDay.set(p.paid_at, (receivedByDay.get(p.paid_at) ?? 0) + amt);
+  }
+
+  const { results: monthItems } = await db
+    .prepare(
+      `SELECT oi.product_id,
+              o.channel,
+              o.is_settled,
+              oi.qty,
+              oi.qty_sold,
+              oi.qty_tester,
+              oi.unit_price_sen,
+              oi.cost_per_jar_sen,
+              oi.production_cost_sen,
+              oi.actual_bottles_produced
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       WHERE o.status != 'cancelled'
+         AND substr(o.target_date, 1, 7) = ?`,
+    )
     .bind(month)
     .all<{
       product_id: number;
@@ -92,13 +123,7 @@ dashboardRoutes.get("/", async (c) => {
       actual_bottles_produced: number | null;
     }>();
 
-  type ProdAgg = {
-    jars_sold: number;
-    revenue_sen: number;
-    cogs_sen: number;
-  };
-  const prodAggMap = new Map<number, ProdAgg>();
-
+  const prodAggMap = new Map<number, { jars_sold: number; revenue_sen: number; cogs_sen: number }>();
   let totalCogsSen = 0;
   let testerWastageSen = 0;
   let burntBatchWastageSen = 0;
@@ -106,8 +131,6 @@ dashboardRoutes.get("/", async (c) => {
 
   for (const it of monthItems) {
     orderBakingCostSen += Number(it.production_cost_sen ?? 0);
-
-    // If an entire batch produced 0 usable bottles (e.g. burnt), count its full production cost as wastage
     if (it.actual_bottles_produced === 0 && Number(it.production_cost_sen ?? 0) > 0) {
       burntBatchWastageSen += Number(it.production_cost_sen);
     }
@@ -140,30 +163,32 @@ dashboardRoutes.get("/", async (c) => {
     prodAggMap.set(it.product_id, prev);
   }
 
-  // 6. Raw material purchases (cash out) & ingredient/finished-goods wastage in this month
-  const purchaseRow = await c.env.DB.prepare(
-    `SELECT COALESCE(SUM(total_price_sen), 0) AS total_sen
-     FROM ingredient_purchases
-     WHERE status = 'active' AND substr(purchase_date, 1, 7) = ?`,
-  )
+  const purchaseRow = await db
+    .prepare(
+      `SELECT COALESCE(SUM(total_price_sen), 0) AS total_sen
+       FROM ingredient_purchases
+       WHERE status = 'active' AND substr(purchase_date, 1, 7) = ?`,
+    )
     .bind(month)
     .first<{ total_sen: number }>();
   const ingredientsPurchasedSen = Number(purchaseRow?.total_sen ?? 0);
 
-  const ingWastageRow = await c.env.DB.prepare(
-    `SELECT COALESCE(SUM(-value_sen), 0) AS total_sen
-     FROM ingredient_movements
-     WHERE type = 'adjustment' AND value_sen < 0 AND substr(moved_at, 1, 7) = ?`,
-  )
+  const ingWastageRow = await db
+    .prepare(
+      `SELECT COALESCE(SUM(-value_sen), 0) AS total_sen
+       FROM ingredient_movements
+       WHERE type = 'adjustment' AND value_sen < 0 AND substr(moved_at, 1, 7) = ?`,
+    )
     .bind(month)
     .first<{ total_sen: number }>();
   const ingredientWastageSen = Number(ingWastageRow?.total_sen ?? 0);
 
-  const fgWastageRow = await c.env.DB.prepare(
-    `SELECT COALESCE(SUM(-value_sen), 0) AS total_sen
-     FROM stock_movements
-     WHERE type = 'adjustment' AND value_sen < 0 AND substr(moved_at, 1, 7) = ?`,
-  )
+  const fgWastageRow = await db
+    .prepare(
+      `SELECT COALESCE(SUM(-value_sen), 0) AS total_sen
+       FROM stock_movements
+       WHERE type = 'adjustment' AND value_sen < 0 AND substr(moved_at, 1, 7) = ?`,
+    )
     .bind(month)
     .first<{ total_sen: number }>();
   const finishedGoodsWastageSen = Number(fgWastageRow?.total_sen ?? 0);
@@ -171,38 +196,33 @@ dashboardRoutes.get("/", async (c) => {
   const totalWastageSen =
     testerWastageSen + burntBatchWastageSen + ingredientWastageSen + finishedGoodsWastageSen;
 
-  // 7. Monthly direct labour, production overhead, and other selling costs
-  const labourRow = await c.env.DB.prepare(
-    "SELECT COALESCE(SUM(cost_sen), 0) AS total_sen FROM staff_monthly_hours WHERE month = ?",
-  )
+  const labourRow = await db
+    .prepare("SELECT COALESCE(SUM(cost_sen), 0) AS total_sen FROM staff_monthly_hours WHERE month = ?")
     .bind(month)
     .first<{ total_sen: number }>();
   const labourSen = Number(labourRow?.total_sen ?? 0);
 
-  const { results: overheadRows } = await c.env.DB.prepare(
-    "SELECT category, amount_sen FROM monthly_overhead WHERE month = ? ORDER BY category ASC",
-  )
+  const { results: overheadRows } = await db
+    .prepare("SELECT category, amount_sen FROM monthly_overhead WHERE month = ? ORDER BY category ASC")
     .bind(month)
     .all<{ category: string; amount_sen: number }>();
   const overheadSen = overheadRows.reduce((s, r) => s + Number(r.amount_sen), 0);
 
-  const sellingRow = await c.env.DB.prepare(
-    "SELECT COALESCE(SUM(amount_sen), 0) AS total_sen FROM monthly_selling_costs WHERE month = ?",
-  )
+  const sellingRow = await db
+    .prepare("SELECT COALESCE(SUM(amount_sen), 0) AS total_sen FROM monthly_selling_costs WHERE month = ?")
     .bind(month)
     .first<{ total_sen: number }>();
   const otherSellingSen = Number(sellingRow?.total_sen ?? 0);
 
-  // 8. Two Monthly Profit Views
-  const matchedProfitSen =
-    salesSen -
-    totalCogsSen -
-    totalWastageSen -
-    labourSen -
-    overheadSen -
-    orderDeliveryCostSen -
+  const totalMatchedCostsSen =
+    totalCogsSen +
+    totalWastageSen +
+    labourSen +
+    overheadSen +
+    orderDeliveryCostSen +
     otherSellingSen;
 
+  const matchedProfitSen = salesSen - totalMatchedCostsSen;
   const cashProfitSen =
     moneyReceivedSen -
     ingredientsPurchasedSen -
@@ -211,10 +231,95 @@ dashboardRoutes.get("/", async (c) => {
     orderDeliveryCostSen -
     otherSellingSen;
 
-  // 9. Per-product profitability & best sellers
+  return {
+    salesSen,
+    moneyReceivedSen,
+    outstandingSen,
+    orderDeliveryCostSen,
+    totalCogsSen,
+    orderBakingCostSen,
+    ingredientsPurchasedSen,
+    totalWastageSen,
+    testerWastageSen,
+    ingredientWastageSen,
+    finishedGoodsWastageSen,
+    labourSen,
+    overheadSen,
+    overheadRows,
+    otherSellingSen,
+    totalMatchedCostsSen,
+    matchedProfitSen,
+    cashProfitSen,
+    prodAggMap,
+    salesByDay,
+    receivedByDay,
+  };
+}
+
+export const dashboardRoutes = new Hono<AppEnv>();
+
+dashboardRoutes.get("/", async (c) => {
+  const monthParam = (c.req.query("month") ?? "").trim();
+  const month = monthParam || todayMY().slice(0, 7);
+  if (!isValidMonth(month)) {
+    return c.json({ error: "Month must be YYYY-MM" }, 400);
+  }
+
+  const stockSummaries = await listProductStockSummaries(c.env.DB);
+  const stockMap = new Map(stockSummaries.map((s) => [s.product_id, s]));
+
+  const activeRow = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM orders WHERE status IN ('new', 'in_progress', 'ready')",
+  ).first<{ cnt: number }>();
+  const activeOrdersCount = Number(activeRow?.cnt ?? 0);
+
+  const cur = await computeMonthMetrics(c.env.DB, month, stockMap);
+
+  // Daily series for Bar Chart (Graph 2)
+  const totalDays = daysInMonth(month);
+  const dailySeries = Array.from({ length: totalDays }, (_, idx) => {
+    const dayStr = String(idx + 1).padStart(2, "0");
+    const date = `${month}-${dayStr}`;
+    return {
+      day: idx + 1,
+      date,
+      sales_sen: cur.salesByDay.get(date) ?? 0,
+      money_received_sen: cur.receivedByDay.get(date) ?? 0,
+    };
+  });
+
+  // 6-Month Trend for Line Chart (Graph 4)
+  const trendMonths = previousMonths(month, 6);
+  const sixMonthTrend = [];
+  for (const tm of trendMonths) {
+    if (tm.month === month) {
+      sixMonthTrend.push({
+        month: tm.month,
+        label: tm.label,
+        sales_sen: cur.salesSen,
+        total_costs_sen: cur.totalMatchedCostsSen,
+        profit_sen: cur.matchedProfitSen,
+      });
+    } else {
+      const m = await computeMonthMetrics(c.env.DB, tm.month, stockMap);
+      sixMonthTrend.push({
+        month: tm.month,
+        label: tm.label,
+        sales_sen: m.salesSen,
+        total_costs_sen: m.totalMatchedCostsSen,
+        profit_sen: m.matchedProfitSen,
+      });
+    }
+  }
+
+  // Per-product profitability & best sellers
   const productProfitability = stockSummaries
     .map((s) => {
-      const agg = prodAggMap.get(s.product_id) ?? { jars_sold: 0, revenue_sen: 0, cogs_sen: 0 };
+      const agg = cur.prodAggMap.get(s.product_id) ?? {
+        jars_sold: 0,
+        revenue_sen: 0,
+        cogs_sen: 0,
+      };
       const avgCost = s.avg_cost_per_jar_sen;
       const grossPerJar = avgCost !== null ? s.price_sen - avgCost : null;
       const marginPct =
@@ -238,7 +343,7 @@ dashboardRoutes.get("/", async (c) => {
     })
     .sort((a, b) => b.jars_sold - a.jars_sold || a.product_name.localeCompare(b.product_name));
 
-  // 10. Customer Orders for this month (so owner sees customer orders right on the Dashboard)
+  // Customer Orders for this month
   const { results: custOrderRows } = await c.env.DB.prepare(
     `SELECT o.id,
             c.name AS customer_name,
@@ -301,7 +406,7 @@ dashboardRoutes.get("/", async (c) => {
     };
   });
 
-  // 11. Negative stock alerts (both raw materials and finished goods)
+  // Negative stock alerts
   const { results: negIngredients } = await c.env.DB.prepare(
     `SELECT i.id, i.name, i.base_unit,
             COALESCE((SELECT SUM(m.qty) FROM ingredient_movements m WHERE m.ingredient_id = i.id), 0) AS stock_qty
@@ -321,27 +426,29 @@ dashboardRoutes.get("/", async (c) => {
   return c.json({
     month,
     summary: {
-      sales_sen: salesSen,
-      money_received_sen: moneyReceivedSen,
-      outstanding_sen: outstandingSen,
+      sales_sen: cur.salesSen,
+      money_received_sen: cur.moneyReceivedSen,
+      outstanding_sen: cur.outstandingSen,
       active_orders_count: activeOrdersCount,
-      matched_profit_sen: matchedProfitSen,
-      cash_profit_sen: cashProfitSen,
+      matched_profit_sen: cur.matchedProfitSen,
+      cash_profit_sen: cur.cashProfitSen,
     },
     expenses: {
-      cogs_sen: totalCogsSen,
-      order_baking_cost_sen: orderBakingCostSen,
-      ingredients_purchased_sen: ingredientsPurchasedSen,
-      wastage_sen: totalWastageSen,
-      tester_wastage_sen: testerWastageSen,
-      ingredient_wastage_sen: ingredientWastageSen,
-      finished_goods_wastage_sen: finishedGoodsWastageSen,
-      labour_sen: labourSen,
-      overhead_sen: overheadSen,
-      overhead_breakdown: overheadRows,
-      order_delivery_cost_sen: orderDeliveryCostSen,
-      other_selling_sen: otherSellingSen,
+      cogs_sen: cur.totalCogsSen,
+      order_baking_cost_sen: cur.orderBakingCostSen,
+      ingredients_purchased_sen: cur.ingredientsPurchasedSen,
+      wastage_sen: cur.totalWastageSen,
+      tester_wastage_sen: cur.testerWastageSen,
+      ingredient_wastage_sen: cur.ingredientWastageSen,
+      finished_goods_wastage_sen: cur.finishedGoodsWastageSen,
+      labour_sen: cur.labourSen,
+      overhead_sen: cur.overheadSen,
+      overhead_breakdown: cur.overheadRows,
+      order_delivery_cost_sen: cur.orderDeliveryCostSen,
+      other_selling_sen: cur.otherSellingSen,
     },
+    daily_series: dailySeries,
+    six_month_trend: sixMonthTrend,
     products: productProfitability,
     customer_orders: customerOrders,
     negative_alerts: negativeAlerts,
