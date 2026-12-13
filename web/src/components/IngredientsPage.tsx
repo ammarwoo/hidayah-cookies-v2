@@ -49,6 +49,8 @@ const REASON_LABELS: Record<AdjustmentReason, string> = {
   other: "Other",
 };
 
+const CREATE_NEW_ITEM = "__new_item__";
+
 function todayMY(): string {
   const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000);
   return shifted.toISOString().slice(0, 10);
@@ -173,8 +175,11 @@ export function IngredientsPage() {
   }
 
   function openPurchase(prefillId?: number) {
-    const targetId = prefillId ?? activeItems[0]?.id ?? "";
+    const targetId = prefillId ?? activeItems[0]?.id ?? CREATE_NEW_ITEM;
     setSelectedId(String(targetId));
+    setNewName("");
+    setNewKind("ingredient");
+    setNewUnit("g");
     setSupplier("");
     setReceiptNo("");
     setPurchaseDate(todayMY());
@@ -225,12 +230,20 @@ export function IngredientsPage() {
   async function handleRecordPurchase(e: FormEvent) {
     e.preventDefault();
     setFormError(null);
-    const id = Number(selectedId);
+    const isCreatingNew = selectedId === CREATE_NEW_ITEM;
     const qty = Number(purchaseQty);
     const priceSen = parseRMToSen(purchasePriceRM);
-    if (!Number.isInteger(id) || id < 1) {
-      setFormError("Select an item.");
+
+    if (isCreatingNew && !newName.trim()) {
+      setFormError("Enter a name for the new item.");
       return;
+    }
+    if (!isCreatingNew) {
+      const existingId = Number(selectedId);
+      if (!Number.isInteger(existingId) || existingId < 1) {
+        setFormError("Select an item.");
+        return;
+      }
     }
     if (!Number.isFinite(qty) || qty <= 0) {
       setFormError("Enter a purchase quantity greater than 0.");
@@ -243,7 +256,25 @@ export function IngredientsPage() {
 
     setSaving(true);
     try {
-      const res = await fetch(`/api/ingredients/${id}/purchases`, {
+      let targetId = Number(selectedId);
+      if (isCreatingNew) {
+        const createRes = await fetch("/api/ingredients", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: newName.trim(), kind: newKind, base_unit: newUnit }),
+        });
+        const createData = (await createRes.json()) as {
+          ingredient?: { id: number };
+          error?: string;
+        };
+        if (!createRes.ok || !createData.ingredient) {
+          setFormError(createData.error ?? "Could not create new item.");
+          return;
+        }
+        targetId = createData.ingredient.id;
+      }
+
+      const res = await fetch(`/api/ingredients/${targetId}/purchases`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -260,7 +291,7 @@ export function IngredientsPage() {
         return;
       }
       await loadItems();
-      await openDetail(id);
+      await openDetail(targetId);
     } finally {
       setSaving(false);
     }
@@ -408,11 +439,13 @@ export function IngredientsPage() {
 
   // Dedicated Record Purchase page
   if (view === "purchase") {
+    const isCreatingNew = selectedId === CREATE_NEW_ITEM;
+    const activeUnit: BaseUnit = isCreatingNew ? newUnit : (selectedItem?.base_unit ?? "g");
     const qtyNum = Number(purchaseQty);
     const priceSen = parseRMToSen(purchasePriceRM);
     const unitPreview =
-      selectedItem && Number.isFinite(qtyNum) && qtyNum > 0 && priceSen !== null
-        ? formatUnitCost(priceSen / qtyNum, selectedItem.base_unit)
+      Number.isFinite(qtyNum) && qtyNum > 0 && priceSen !== null
+        ? formatUnitCost(priceSen / qtyNum, activeUnit)
         : null;
 
     return (
@@ -438,18 +471,62 @@ export function IngredientsPage() {
                     {i.name} ({i.kind}, in {i.base_unit})
                   </option>
                 ))}
+                <option value={CREATE_NEW_ITEM}>+ Add new item...</option>
               </select>
             </label>
 
+            {isCreatingNew && (
+              <div className="line-box stack" style={{ gap: 10 }}>
+                <label className="field">
+                  <span>New item name *</span>
+                  <input
+                    type="text"
+                    required
+                    autoFocus
+                    placeholder="e.g. Cocoa Powder, Cornflakes, Gift Box"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                  />
+                </label>
+                <div className="row-2">
+                  <label className="field">
+                    <span>Type *</span>
+                    <select
+                      value={newKind}
+                      onChange={(e) => {
+                        const k = e.target.value as IngredientKind;
+                        setNewKind(k);
+                        if (k === "packaging") setNewUnit("pcs");
+                      }}
+                    >
+                      <option value="ingredient">Ingredient</option>
+                      <option value="packaging">Packaging</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Base unit *</span>
+                    <select
+                      value={newUnit}
+                      onChange={(e) => setNewUnit(e.target.value as BaseUnit)}
+                    >
+                      <option value="g">Grams (g)</option>
+                      <option value="ml">Milliliters (ml)</option>
+                      <option value="pcs">Pieces (pcs)</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            )}
+
             <div className="row-2">
               <label className="field">
-                <span>Quantity ({selectedItem?.base_unit ?? "unit"}) *</span>
+                <span>Quantity ({activeUnit}) *</span>
                 <input
                   type="number"
                   step="any"
                   min="0.0001"
                   required
-                  placeholder={selectedItem?.base_unit === "g" ? "e.g. 25000" : "e.g. 100"}
+                  placeholder={activeUnit === "g" ? "e.g. 25000" : "e.g. 100"}
                   value={purchaseQty}
                   onChange={(e) => setPurchaseQty(e.target.value)}
                 />
@@ -802,7 +879,6 @@ export function IngredientsPage() {
             type="button"
             className="btn btn-primary"
             onClick={() => openPurchase()}
-            disabled={activeItems.length === 0}
           >
             + Record Purchase
           </button>
