@@ -152,6 +152,13 @@ ingredientsRoutes.get("/", async (c) => {
     .bind(month)
     .first<{ total_sen: number; receipt_count: number }>();
 
+  const { results: supplierRows } = await c.env.DB.prepare(
+    `SELECT DISTINCT TRIM(supplier) AS supplier
+     FROM ingredient_purchases
+     WHERE TRIM(supplier) != ''
+     ORDER BY supplier COLLATE NOCASE ASC`,
+  ).all<{ supplier: string }>();
+
   const summaries = results.map(toSummary);
   const totalInventoryValueSen = summaries
     .filter((s) => s.is_active === 1 && s.stock_value_sen > 0)
@@ -162,6 +169,7 @@ ingredientsRoutes.get("/", async (c) => {
     monthly_purchases_sen: Number(monthlyRow?.total_sen ?? 0),
     monthly_receipt_count: Number(monthlyRow?.receipt_count ?? 0),
     total_inventory_value_sen: totalInventoryValueSen,
+    suppliers: supplierRows.map((r) => r.supplier),
     ingredients: summaries,
   });
 });

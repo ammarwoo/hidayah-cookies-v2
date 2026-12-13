@@ -50,6 +50,7 @@ const REASON_LABELS: Record<AdjustmentReason, string> = {
 };
 
 const CREATE_NEW_ITEM = "__new_item__";
+const CREATE_NEW_SUPPLIER = "__new_supplier__";
 
 function todayMY(): string {
   const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000);
@@ -77,6 +78,7 @@ export function IngredientsPage() {
   const [monthlyReceiptCount, setMonthlyReceiptCount] = useState(0);
   const [totalInventoryValueSen, setTotalInventoryValueSen] = useState(0);
   const [items, setItems] = useState<IngredientSummary[]>([]);
+  const [suppliers, setSuppliers] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "ingredient" | "packaging" | "negative">("all");
@@ -90,6 +92,7 @@ export function IngredientsPage() {
   // Purchase form
   const [selectedId, setSelectedId] = useState("");
   const [supplier, setSupplier] = useState("");
+  const [customSupplier, setCustomSupplier] = useState("");
   const [receiptNo, setReceiptNo] = useState("");
   const [purchaseDate, setPurchaseDate] = useState(todayMY);
   const [purchaseQty, setPurchaseQty] = useState("");
@@ -128,11 +131,13 @@ export function IngredientsPage() {
       if (!res.ok) throw new Error(`Failed to load items (${res.status})`);
       const data = (await res.json()) as {
         ingredients: IngredientSummary[];
+        suppliers?: string[];
         monthly_purchases_sen?: number;
         monthly_receipt_count?: number;
         total_inventory_value_sen?: number;
       };
       setItems(data.ingredients);
+      setSuppliers(data.suppliers ?? []);
       setMonthlyPurchasesSen(Number(data.monthly_purchases_sen ?? 0));
       setMonthlyReceiptCount(Number(data.monthly_receipt_count ?? 0));
       setTotalInventoryValueSen(Number(data.total_inventory_value_sen ?? 0));
@@ -181,6 +186,7 @@ export function IngredientsPage() {
     setNewKind("ingredient");
     setNewUnit("g");
     setSupplier("");
+    setCustomSupplier("");
     setReceiptNo("");
     setPurchaseDate(todayMY());
     setPurchaseQty("");
@@ -274,11 +280,14 @@ export function IngredientsPage() {
         targetId = createData.ingredient.id;
       }
 
+      const finalSupplier =
+        supplier === CREATE_NEW_SUPPLIER ? customSupplier.trim() : supplier.trim();
+
       const res = await fetch(`/api/ingredients/${targetId}/purchases`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          supplier: supplier.trim(),
+          supplier: finalSupplier,
           receipt_no: receiptNo.trim(),
           purchase_date: purchaseDate,
           qty,
@@ -556,12 +565,21 @@ export function IngredientsPage() {
             <div className="row-2">
               <label className="field">
                 <span>Supplier (optional)</span>
-                <input
-                  type="text"
-                  placeholder="e.g. Bake With Yen"
+                <select
                   value={supplier}
-                  onChange={(e) => setSupplier(e.target.value)}
-                />
+                  onChange={(e) => {
+                    setSupplier(e.target.value);
+                    if (e.target.value !== CREATE_NEW_SUPPLIER) setCustomSupplier("");
+                  }}
+                >
+                  <option value="">— Select supplier —</option>
+                  {suppliers.map((sup) => (
+                    <option key={sup} value={sup}>
+                      {sup}
+                    </option>
+                  ))}
+                  <option value={CREATE_NEW_SUPPLIER}>+ Add new supplier...</option>
+                </select>
               </label>
 
               <label className="field">
@@ -574,6 +592,20 @@ export function IngredientsPage() {
                 />
               </label>
             </div>
+
+            {supplier === CREATE_NEW_SUPPLIER && (
+              <label className="field">
+                <span>New supplier name *</span>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  placeholder="e.g. Bake With Yen Shah Alam"
+                  value={customSupplier}
+                  onChange={(e) => setCustomSupplier(e.target.value)}
+                />
+              </label>
+            )}
 
             <label className="field">
               <span>Purchase date *</span>
