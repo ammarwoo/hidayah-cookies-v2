@@ -2,11 +2,19 @@ import { useEffect, useState } from "react";
 import { CostsPage } from "./components/CostsPage";
 import { CustomersPage } from "./components/CustomersPage";
 import { DashboardPage } from "./components/DashboardPage";
+import { IngredientsPage } from "./components/IngredientsPage";
 import { OrdersPage } from "./components/OrdersPage";
-import { ProductsHubPage } from "./components/ProductsHubPage";
+import { ProductsPage } from "./components/ProductsPage";
 import { ReadyStockPage } from "./components/ReadyStockPage";
 
-type RouteKey = "dashboard" | "orders" | "ready_stock" | "products" | "costs" | "customers";
+type RouteKey =
+  | "dashboard"
+  | "orders"
+  | "ready_stock"
+  | "products"
+  | "inventory"
+  | "costs"
+  | "customers";
 
 export function App() {
   const [route, setRoute] = useState<RouteKey>("orders");
@@ -50,9 +58,25 @@ export function App() {
       case "ready_stock":
         return <ReadyStockPage />;
       case "products":
-        return <ProductsHubPage />;
+        return (
+          <div className="stack">
+            <div className="portal-header">
+              <div>
+                <p className="portal-eyebrow">Products & Recipes</p>
+                <h2 className="portal-title">Products</h2>
+                <p className="portal-sub">
+                  Click any product card to edit its 1-dough-batch recipe, packaging, selling price,
+                  and live profit per bottle.
+                </p>
+              </div>
+            </div>
+            <ProductsPage />
+          </div>
+        );
+      case "inventory":
+        return <IngredientsPage />;
       case "costs":
-        return <CostsPage />;
+        return <CostsPage onOpenInventory={() => setRoute("inventory")} />;
       case "customers":
         return (
           <div className="stack">
@@ -93,6 +117,7 @@ export function App() {
               { id: "orders", label: "Orders" },
               { id: "ready_stock", label: "Ready-stock" },
               { id: "products", label: "Products" },
+              { id: "inventory", label: "Inventory" },
               { id: "costs", label: "Costs" },
               { id: "customers", label: "Customers" },
             ] as const
@@ -128,8 +153,9 @@ export function App() {
           {(
             [
               { id: "orders", label: "Orders" },
-              { id: "ready_stock", label: "Ready-stock" },
+              { id: "ready_stock", label: "Stock" },
               { id: "products", label: "Products" },
+              { id: "inventory", label: "Inventory" },
               { id: "costs", label: "Costs" },
               { id: "dashboard", label: "Dashboard" },
             ] as const

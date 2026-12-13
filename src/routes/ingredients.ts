@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { isValidDate, todayMY } from "../lib/dates";
+import { isValidDate, isValidMonth, todayMY } from "../lib/dates";
 import {
   computeAvgCostSenPerUnit,
   isAdjustmentReason,
@@ -41,6 +41,7 @@ export type PurchaseRow = {
   id: number;
   ingredient_id: number;
   supplier: string;
+  receipt_no: string;
   purchase_date: string;
   qty: number;
   total_price_sen: number;
@@ -118,6 +119,11 @@ export const ingredientsRoutes = new Hono<AppEnv>();
 ingredientsRoutes.get("/", async (c) => {
   const kind = (c.req.query("kind") ?? "").trim();
   const activeOnly = c.req.query("active_only") === "1";
+  const monthParam = (c.req.query("month") ?? "").trim();
+  const month = monthParam || todayMY().slice(0, 7);
+  if (!isValidMonth(month)) {
+    return c.json({ error: "Month must be YYYY-MM" }, 400);
+  }
 
   const where: string[] = [];
   const params: unknown[] = [];
@@ -138,7 +144,26 @@ ingredientsRoutes.get("/", async (c) => {
     .bind(...params)
     .all<IngredientSummaryQueryRow>();
 
-  return c.json({ ingredients: results.map(toSummary) });
+  const monthlyRow = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(total_price_sen), 0) AS total_sen, COUNT(*) AS receipt_count
+     FROM ingredient_purchases
+     WHERE status = 'active' AND substr(purchase_date, 1, 7) = ?`,
+  )
+    .bind(month)
+    .first<{ total_sen: number; receipt_count: number }>();
+
+  const summaries = results.map(toSummary);
+  const totalInventoryValueSen = summaries
+    .filter((s) => s.is_active === 1 && s.stock_value_sen > 0)
+    .reduce((sum, s) => sum + s.stock_value_sen, 0);
+
+  return c.json({
+    month,
+    monthly_purchases_sen: Number(monthlyRow?.total_sen ?? 0),
+    monthly_receipt_count: Number(monthlyRow?.receipt_count ?? 0),
+    total_inventory_value_sen: totalInventoryValueSen,
+    ingredients: summaries,
+  });
 });
 
 ingredientsRoutes.get("/:id", async (c) => {
@@ -273,15 +298,23 @@ ingredientsRoutes.post("/:id/purchases", async (c) => {
   }
 
   const supplier = typeof body.supplier === "string" ? body.supplier.trim() : "";
+  const receiptNo = typeof body.receipt_no === "string" ? body.receipt_no.trim() : "";
 
   const inserted = await c.env.DB.prepare(
-    `INSERT INTO ingredient_purchases (ingredient_id, supplier, purchase_date, qty, total_price_sen)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO ingredient_purchases (ingredient_id, supplier, receipt_no, purchase_date, qty, total_price_sen)
+     VALUES (?, ?, ?, ?, ?, ?)`,
   )
-    .bind(ingredientId, supplier, purchaseDate, body.qty, body.total_price_sen)
+    .bind(ingredientId, supplier, receiptNo, purchaseDate, body.qty, body.total_price_sen)
     .run();
 
   const purchaseId = inserted.meta.last_row_id;
+
+  const moveNote = [
+    supplier ? `Purchase from ${supplier}` : "Purchase",
+    receiptNo ? `(${receiptNo})` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   await c.env.DB.prepare(
     `INSERT INTO ingredient_movements (ingredient_id, moved_at, qty, value_sen, type, note, purchase_id)
@@ -292,7 +325,7 @@ ingredientsRoutes.post("/:id/purchases", async (c) => {
       purchaseDate,
       body.qty,
       body.total_price_sen,
-      supplier ? `Purchase from ${supplier}` : "Purchase",
+      moveNote,
       purchaseId,
     )
     .run();

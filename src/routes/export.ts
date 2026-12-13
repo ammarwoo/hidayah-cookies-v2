@@ -66,7 +66,7 @@ exportRoutes.get("/excel", async (c) => {
 
   const pF = dateFilter("purchase_date");
   const { results: purchases } = await c.env.DB.prepare(
-    `SELECT id, ingredient_id, supplier, purchase_date, qty, total_price_sen, status, void_reason
+    `SELECT id, ingredient_id, supplier, receipt_no, purchase_date, qty, total_price_sen, status, void_reason
      FROM ingredient_purchases ${pF.where} ORDER BY purchase_date ASC, id ASC`,
   )
     .bind(...pF.params)
@@ -182,13 +182,24 @@ exportRoutes.get("/excel", async (c) => {
       id: r.id,
       ingredient_id: r.ingredient_id,
       supplier: r.supplier,
+      receipt_no: r.receipt_no ?? "",
       purchase_date: r.purchase_date,
       qty: r.qty,
       total_price_rm: senToRM(r.total_price_sen),
       status: r.status,
       void_reason: r.void_reason,
     })),
-    ["id", "ingredient_id", "supplier", "purchase_date", "qty", "total_price_rm", "status", "void_reason"],
+    [
+      "id",
+      "ingredient_id",
+      "supplier",
+      "receipt_no",
+      "purchase_date",
+      "qty",
+      "total_price_rm",
+      "status",
+      "void_reason",
+    ],
   );
 
   addSheet("recipe_versions", recipes, [

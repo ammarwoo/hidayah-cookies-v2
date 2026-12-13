@@ -50,6 +50,11 @@ type CostsData = {
   overhead: OverheadEntry[];
   selling_costs: SellingCostEntry[];
   subcategories: CostSubcategory[];
+  materials?: {
+    bought_sen: number;
+    used_sen: number;
+    inventory_value_sen: number;
+  };
   totals: {
     labour_sen: number;
     overhead_sen: number;
@@ -66,7 +71,7 @@ function currentMonthMY(): string {
   return shifted.toISOString().slice(0, 7);
 }
 
-export function CostsPage() {
+export function CostsPage({ onOpenInventory }: { onOpenInventory?: () => void } = {}) {
   const [month, setMonth] = useState(currentMonthMY);
   const [data, setData] = useState<CostsData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -449,9 +454,41 @@ export function CostsPage() {
         <div className="kpi-card">
           <span className="kpi-card-label">Total Monthly Costs</span>
           <span className="kpi-card-value">{formatRM(totals.grand_total_sen)}</span>
-          <span className="kpi-card-sub">excluding raw materials</span>
+          <span className="kpi-card-sub">labour + overhead + selling</span>
         </div>
       </div>
+
+      {data?.materials && (
+        <section className="card">
+          <div className="section-head" style={{ marginBottom: 10 }}>
+            <div>
+              <h2 style={{ marginBottom: 2 }}>Raw Materials & Packaging ({month})</h2>
+              <p className="muted" style={{ fontSize: "0.78rem" }}>
+                Tracked separately in Inventory so unused stock isn't double-counted in profit.
+              </p>
+            </div>
+            {onOpenInventory && (
+              <button type="button" className="btn btn-sm" onClick={onOpenInventory}>
+                Open Inventory / Record Receipt →
+              </button>
+            )}
+          </div>
+          <div className="kpi-grid">
+            <div className="kpi-box">
+              <span className="kpi-label">Materials Bought (Cash Out)</span>
+              <strong>{formatRM(data.materials.bought_sen)}</strong>
+            </div>
+            <div className="kpi-box">
+              <span className="kpi-label">Materials Used in Baking</span>
+              <strong>{formatRM(data.materials.used_sen)}</strong>
+            </div>
+            <div className="kpi-box">
+              <span className="kpi-label">Unused Stock on Shelf</span>
+              <strong>{formatRM(data.materials.inventory_value_sen)}</strong>
+            </div>
+          </div>
+        </section>
+      )}
 
       {notice && (
         <section

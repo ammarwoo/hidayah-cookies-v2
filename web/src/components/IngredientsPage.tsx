@@ -23,6 +23,7 @@ type Purchase = {
   id: number;
   ingredient_id: number;
   supplier: string;
+  receipt_no: string;
   purchase_date: string;
   qty: number;
   total_price_sen: number;
@@ -53,6 +54,10 @@ function todayMY(): string {
   return shifted.toISOString().slice(0, 10);
 }
 
+function currentMonthMY(): string {
+  return todayMY().slice(0, 7);
+}
+
 function formatUnitCost(senPerUnit: number, unit: BaseUnit): string {
   const rm = senPerUnit / 100;
   const decimals = unit === "pcs" && rm >= 0.1 ? 2 : 4;
@@ -65,6 +70,10 @@ function formatQty(qty: number, unit: BaseUnit): string {
 
 export function IngredientsPage() {
   const [view, setView] = useState<ViewMode>("list");
+  const [month, setMonth] = useState(currentMonthMY);
+  const [monthlyPurchasesSen, setMonthlyPurchasesSen] = useState(0);
+  const [monthlyReceiptCount, setMonthlyReceiptCount] = useState(0);
+  const [totalInventoryValueSen, setTotalInventoryValueSen] = useState(0);
   const [items, setItems] = useState<IngredientSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +88,7 @@ export function IngredientsPage() {
   // Purchase form
   const [selectedId, setSelectedId] = useState("");
   const [supplier, setSupplier] = useState("");
+  const [receiptNo, setReceiptNo] = useState("");
   const [purchaseDate, setPurchaseDate] = useState(todayMY);
   const [purchaseQty, setPurchaseQty] = useState("");
   const [purchasePriceRM, setPurchasePriceRM] = useState("");
@@ -108,14 +118,22 @@ export function IngredientsPage() {
     [items, selectedId],
   );
 
-  async function loadItems() {
+  async function loadItems(targetMonth = month) {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/ingredients");
+      const res = await fetch(`/api/ingredients?month=${encodeURIComponent(targetMonth)}`);
       if (!res.ok) throw new Error(`Failed to load items (${res.status})`);
-      const data = (await res.json()) as { ingredients: IngredientSummary[] };
+      const data = (await res.json()) as {
+        ingredients: IngredientSummary[];
+        monthly_purchases_sen?: number;
+        monthly_receipt_count?: number;
+        total_inventory_value_sen?: number;
+      };
       setItems(data.ingredients);
+      setMonthlyPurchasesSen(Number(data.monthly_purchases_sen ?? 0));
+      setMonthlyReceiptCount(Number(data.monthly_receipt_count ?? 0));
+      setTotalInventoryValueSen(Number(data.total_inventory_value_sen ?? 0));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load items");
     } finally {
@@ -143,8 +161,8 @@ export function IngredientsPage() {
   }
 
   useEffect(() => {
-    void loadItems();
-  }, []);
+    void loadItems(month);
+  }, [month]);
 
   function openAddItem() {
     setNewName("");
@@ -158,6 +176,7 @@ export function IngredientsPage() {
     const targetId = prefillId ?? activeItems[0]?.id ?? "";
     setSelectedId(String(targetId));
     setSupplier("");
+    setReceiptNo("");
     setPurchaseDate(todayMY());
     setPurchaseQty("");
     setPurchasePriceRM("");
@@ -229,6 +248,7 @@ export function IngredientsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           supplier: supplier.trim(),
+          receipt_no: receiptNo.trim(),
           purchase_date: purchaseDate,
           qty,
           total_price_sen: priceSen,
@@ -461,22 +481,32 @@ export function IngredientsPage() {
                 <span>Supplier (optional)</span>
                 <input
                   type="text"
-                  placeholder="e.g. Kedai Bahan Kek"
+                  placeholder="e.g. Bake With Yen"
                   value={supplier}
                   onChange={(e) => setSupplier(e.target.value)}
                 />
               </label>
 
               <label className="field">
-                <span>Purchase date *</span>
+                <span>Receipt / Invoice No. (optional)</span>
                 <input
-                  type="date"
-                  required
-                  value={purchaseDate}
-                  onChange={(e) => setPurchaseDate(e.target.value)}
+                  type="text"
+                  placeholder="e.g. INV-2026-088"
+                  value={receiptNo}
+                  onChange={(e) => setReceiptNo(e.target.value)}
                 />
               </label>
             </div>
+
+            <label className="field">
+              <span>Purchase date *</span>
+              <input
+                type="date"
+                required
+                value={purchaseDate}
+                onChange={(e) => setPurchaseDate(e.target.value)}
+              />
+            </label>
 
             {formError && <p className="inline-error">{formError}</p>}
 
@@ -691,7 +721,8 @@ export function IngredientsPage() {
                     </div>
                     <p className="item-meta">
                       {p.purchase_date}
-                      {p.supplier ? ` · ${p.supplier}` : ""} ·{" "}
+                      {p.supplier ? ` · ${p.supplier}` : ""}
+                      {p.receipt_no ? ` · Receipt #${p.receipt_no}` : ""} ·{" "}
                       {formatUnitCost(p.total_price_sen / p.qty, detailItem.base_unit)}
                       {p.status === "voided" && p.void_reason ? ` · Void: ${p.void_reason}` : ""}
                     </p>
@@ -752,25 +783,75 @@ export function IngredientsPage() {
 
   return (
     <div className="stack">
+      <div className="portal-header">
+        <div>
+          <p className="portal-eyebrow">Raw Materials & Packaging</p>
+          <h2 className="portal-title">Inventory</h2>
+          <p className="portal-sub">
+            Record supplier receipts, track remaining stock, and auto-calculate weighted average
+            costs for your recipes.
+          </p>
+        </div>
+
+        <div className="toolbar" style={{ alignItems: "end" }}>
+          <label className="field" style={{ minWidth: 150 }}>
+            <span>Receipts Month</span>
+            <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
+          </label>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => openPurchase()}
+            disabled={activeItems.length === 0}
+          >
+            + Record Purchase
+          </button>
+        </div>
+      </div>
+
+      <div className="kpi-row-4">
+        <div className="kpi-card">
+          <span className="kpi-card-label">Purchases ({month})</span>
+          <span className="kpi-card-value">{formatRM(monthlyPurchasesSen)}</span>
+          <span className="kpi-card-sub">
+            {monthlyReceiptCount} {monthlyReceiptCount === 1 ? "receipt" : "receipts"} recorded
+          </span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-card-label">Stock Value on Shelf</span>
+          <span className="kpi-card-value">{formatRM(totalInventoryValueSen)}</span>
+          <span className="kpi-card-sub">unused ingredients & packaging</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-card-label">Active Items</span>
+          <span className="kpi-card-value">{activeItems.length}</span>
+          <span className="kpi-card-sub">tracked in g / ml / pcs</span>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-card-label">Negative Stock</span>
+          <span
+            className="kpi-card-value"
+            style={{ color: negativeItems.length > 0 ? "var(--err-text)" : undefined }}
+          >
+            {negativeItems.length}
+          </span>
+          <span className="kpi-card-sub">
+            {negativeItems.length === 0 ? "all stocks healthy" : "needs restock entry"}
+          </span>
+        </div>
+      </div>
+
       <div className="toolbar">
-        <button type="button" className="btn btn-primary" onClick={openAddItem}>
-          + Add Item
+        <button type="button" className="btn btn-sm" onClick={openAddItem}>
+          + Add New Item
         </button>
         <button
           type="button"
-          className="btn"
-          onClick={() => openPurchase()}
-          disabled={activeItems.length === 0}
-        >
-          + Record Purchase
-        </button>
-        <button
-          type="button"
-          className="btn"
+          className="btn btn-sm"
           onClick={() => openAdjust()}
           disabled={activeItems.length === 0}
         >
-          ± Adjust Stock
+          ± Adjust Stock (Spoiled / Recount)
         </button>
       </div>
 

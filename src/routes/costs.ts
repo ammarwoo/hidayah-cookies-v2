@@ -115,6 +115,35 @@ costsRoutes.get("/", async (c) => {
     .bind(month)
     .first<{ total_sen: number }>();
 
+  // Raw Materials & Packaging monthly summary (cash bought vs used in baking vs unused stock value)
+  const materialsBoughtRow = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(total_price_sen), 0) AS total_sen
+     FROM ingredient_purchases
+     WHERE status = 'active' AND substr(purchase_date, 1, 7) = ?`,
+  )
+    .bind(month)
+    .first<{ total_sen: number }>();
+
+  const materialsUsedRow = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(oi.production_cost_sen), 0) AS total_sen
+     FROM order_items oi
+     JOIN orders o ON o.id = oi.order_id
+     WHERE o.status != 'cancelled' AND substr(o.target_date, 1, 7) = ?`,
+  )
+    .bind(month)
+    .first<{ total_sen: number }>();
+
+  const invValueRow = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(val), 0) AS total_sen FROM (
+       SELECT COALESCE(SUM(m.value_sen), 0) AS val
+       FROM ingredients i
+       LEFT JOIN ingredient_movements m ON m.ingredient_id = i.id
+       WHERE i.is_active = 1
+       GROUP BY i.id
+       HAVING val > 0
+     )`,
+  ).first<{ total_sen: number }>();
+
   const totalLabourSen = labour.reduce((s, r) => s + Number(r.cost_sen), 0);
   const totalOverheadSen = overhead.reduce((s, r) => s + Number(r.amount_sen), 0);
   const orderDeliveryCostSen = Number(deliveryRow?.total_sen ?? 0);
@@ -127,6 +156,11 @@ costsRoutes.get("/", async (c) => {
     overhead,
     selling_costs: sellingCosts,
     subcategories,
+    materials: {
+      bought_sen: Number(materialsBoughtRow?.total_sen ?? 0),
+      used_sen: Number(materialsUsedRow?.total_sen ?? 0),
+      inventory_value_sen: Math.round(Number(invValueRow?.total_sen ?? 0)),
+    },
     totals: {
       labour_sen: totalLabourSen,
       overhead_sen: totalOverheadSen,
