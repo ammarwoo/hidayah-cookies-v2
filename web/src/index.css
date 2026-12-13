@@ -907,11 +907,12 @@ body {
   bottom: 0;
   left: 0;
   right: 0;
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 6px 4px env(safe-area-inset-bottom, 6px);
+  padding: 6px 8px env(safe-area-inset-bottom, 6px);
   z-index: 20;
 }
 
@@ -919,12 +920,14 @@ body {
   appearance: none;
   border: 0;
   background: transparent;
-  padding: 9px 4px;
+  padding: 9px 10px;
   font-size: 0.72rem;
   font-weight: 600;
   color: var(--muted);
   border-radius: 8px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .nav-btn-active {
@@ -988,16 +991,45 @@ body {
   .sidebar-nav {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
   }
 
-  .side-group-label {
-    font-size: 0.68rem;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--muted);
-    padding: 12px 10px 4px;
+  .side-category {
+    display: flex;
+    flex-direction: column;
+    margin-top: 6px;
+  }
+
+  .side-cat-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--text);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .side-cat-btn:hover {
+    background: rgba(37, 99, 235, 0.06);
+  }
+
+  .side-cat-has-active {
+    color: var(--accent-text);
+  }
+
+  .side-sub-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-left: 14px;
+    margin-top: 2px;
   }
 
   .side-btn {
@@ -1007,7 +1039,7 @@ body {
     text-align: left;
     padding: 8px 10px;
     border-radius: 8px;
-    font-size: 0.875rem;
+    font-size: 0.855rem;
     font-weight: 500;
     color: var(--text);
     cursor: pointer;
@@ -1016,14 +1048,49 @@ body {
     justify-content: space-between;
   }
 
+  .side-sub-btn {
+    padding: 7px 10px;
+    color: var(--muted);
+  }
+
+  .side-btn-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .side-icon {
+    width: 17px;
+    height: 17px;
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+
+  .side-chevron {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    color: var(--muted);
+    transition: transform 0.15s ease;
+  }
+
+  .side-chevron-collapsed {
+    transform: rotate(180deg);
+  }
+
   .side-btn:hover {
     background: rgba(37, 99, 235, 0.08);
+    color: var(--text);
   }
 
   .side-btn-active {
     background: var(--accent-soft);
     color: var(--accent-text);
     font-weight: 600;
+  }
+
+  .side-btn-active .side-icon {
+    opacity: 1;
   }
 
   .top-bar,

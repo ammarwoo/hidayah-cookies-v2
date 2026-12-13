@@ -1,9 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { CostsPage } from "./components/CostsPage";
 import { CustomersPage } from "./components/CustomersPage";
 import { DailyProductionPage } from "./components/DailyProductionPage";
 import { DashboardPage } from "./components/DashboardPage";
 import { IngredientsPage } from "./components/IngredientsPage";
+import {
+  CalendarCheckIcon,
+  CartIcon,
+  ChevronIcon,
+  ClipboardCheckIcon,
+  ClipboardListIcon,
+  DashboardIcon,
+  LayersIcon,
+  PackageIcon,
+  ReceiptIcon,
+  RecipeBookIcon,
+  UsersIcon,
+  WalletIcon,
+} from "./components/NavIcons";
 import { OrdersPage } from "./components/OrdersPage";
 import { ProductsPage } from "./components/ProductsPage";
 import { ReadyStockPage } from "./components/ReadyStockPage";
@@ -18,8 +32,53 @@ type RouteKey =
   | "costs"
   | "customers";
 
+type NavCategoryKey = "sales" | "production_group" | "inventory_costs";
+
+type NavCategory = {
+  id: NavCategoryKey;
+  label: string;
+  icon: ReactNode;
+  items: { id: RouteKey; label: string; icon: ReactNode }[];
+};
+
+const NAV_CATEGORIES: NavCategory[] = [
+  {
+    id: "sales",
+    label: "Sales & Orders",
+    icon: <CartIcon />,
+    items: [
+      { id: "orders", label: "Orders", icon: <ClipboardListIcon /> },
+      { id: "ready_stock", label: "Ready-stock", icon: <PackageIcon /> },
+      { id: "customers", label: "Customers", icon: <UsersIcon /> },
+    ],
+  },
+  {
+    id: "production_group",
+    label: "Production",
+    icon: <ClipboardCheckIcon />,
+    items: [
+      { id: "production", label: "Production Plan", icon: <CalendarCheckIcon /> },
+      { id: "products", label: "Products & Recipes", icon: <RecipeBookIcon /> },
+    ],
+  },
+  {
+    id: "inventory_costs",
+    label: "Inventory & Costs",
+    icon: <WalletIcon />,
+    items: [
+      { id: "inventory", label: "Inventory", icon: <LayersIcon /> },
+      { id: "costs", label: "Monthly Costs", icon: <ReceiptIcon /> },
+    ],
+  },
+];
+
 export function App() {
   const [route, setRoute] = useState<RouteKey>("orders");
+  const [openGroups, setOpenGroups] = useState<Record<NavCategoryKey, boolean>>({
+    sales: true,
+    production_group: true,
+    inventory_costs: true,
+  });
   const [email, setEmail] = useState<string | null>(null);
   const [dbOk, setDbOk] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +102,10 @@ export function App() {
         setError(err instanceof Error ? err.message : "Failed to connect");
       });
   }, []);
+
+  function toggleGroup(id: NavCategoryKey) {
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
 
   function renderMain() {
     if (error) {
@@ -115,27 +178,59 @@ export function App() {
         </div>
 
         <nav className="sidebar-nav">
-          {(
-            [
-              { id: "dashboard", label: "Dashboard" },
-              { id: "orders", label: "Orders" },
-              { id: "production", label: "Production" },
-              { id: "ready_stock", label: "Ready-stock" },
-              { id: "products", label: "Products" },
-              { id: "inventory", label: "Inventory" },
-              { id: "costs", label: "Costs" },
-              { id: "customers", label: "Customers" },
-            ] as const
-          ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`side-btn ${route === item.id ? "side-btn-active" : ""}`}
-              onClick={() => setRoute(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
+          <button
+            type="button"
+            className={`side-btn ${route === "dashboard" ? "side-btn-active" : ""}`}
+            onClick={() => setRoute("dashboard")}
+          >
+            <span className="side-btn-label">
+              <DashboardIcon />
+              <span>Dashboard</span>
+            </span>
+          </button>
+
+          {NAV_CATEGORIES.map((cat) => {
+            const isOpen = openGroups[cat.id];
+            const hasActiveChild = cat.items.some((it) => it.id === route);
+            return (
+              <div key={cat.id} className="side-category">
+                <button
+                  type="button"
+                  className={`side-cat-btn ${hasActiveChild ? "side-cat-has-active" : ""}`}
+                  aria-expanded={isOpen}
+                  onClick={() => toggleGroup(cat.id)}
+                >
+                  <span className="side-btn-label">
+                    {cat.icon}
+                    <span>{cat.label}</span>
+                  </span>
+                  <ChevronIcon
+                    className={`side-chevron ${isOpen ? "" : "side-chevron-collapsed"}`}
+                  />
+                </button>
+
+                {isOpen && (
+                  <div className="side-sub-list">
+                    {cat.items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`side-btn side-sub-btn ${
+                          route === item.id ? "side-btn-active" : ""
+                        }`}
+                        onClick={() => setRoute(item.id)}
+                      >
+                        <span className="side-btn-label">
+                          {item.icon}
+                          <span>{item.label}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </nav>
       </aside>
 
@@ -157,13 +252,14 @@ export function App() {
         <nav className="bottom-nav" aria-label="Main navigation">
           {(
             [
+              { id: "dashboard", label: "Dashboard" },
               { id: "orders", label: "Orders" },
               { id: "production", label: "Bake" },
               { id: "ready_stock", label: "Stock" },
               { id: "products", label: "Products" },
               { id: "inventory", label: "Inventory" },
               { id: "costs", label: "Costs" },
-              { id: "dashboard", label: "Dashboard" },
+              { id: "customers", label: "Customers" },
             ] as const
           ).map((item) => (
             <button
