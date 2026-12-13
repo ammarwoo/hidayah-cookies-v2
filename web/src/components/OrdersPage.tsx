@@ -180,12 +180,6 @@ export function OrdersPage() {
   const [payNote, setPayNote] = useState("");
   const [payError, setPayError] = useState<string | null>(null);
 
-  const [outputInputs, setOutputInputs] = useState<
-    Record<number, { batches: string; bottles: string }>
-  >({});
-  const [outputDate, setOutputDate] = useState(() => offsetDateMY(0));
-  const [outputError, setOutputError] = useState<string | null>(null);
-
   const [settleInputs, setSettleInputs] = useState<
     Record<number, { sold: string; tester: string }>
   >({});
@@ -269,21 +263,14 @@ export function OrdersPage() {
     setPayDate(offsetDateMY(0));
     setPayNote("");
     setPayError(null);
-    setOutputError(null);
-    setOutputDate(offsetDateMY(0));
     setSettleError(null);
     setSettleDate(offsetDateMY(0));
     setSettleRecordPay(true);
 
-    const initOut: Record<number, { batches: string; bottles: string }> = {};
     const initSettle: Record<number, { sold: string; tester: string }> = {};
     for (const it of o.items) {
-      const b = it.batches_to_bake > 0 ? it.batches_to_bake : 1;
-      const expected = b * it.jars_per_batch;
-      initOut[it.id] = { batches: String(b), bottles: String(expected > 0 ? expected : it.qty) };
       initSettle[it.id] = { sold: String(it.qty), tester: "0" };
     }
-    setOutputInputs(initOut);
     setSettleInputs(initSettle);
     setView("detail");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -521,66 +508,6 @@ export function OrdersPage() {
     }
     await loadMasterData();
     await openOrderDetail(orderId, data.warnings ?? []);
-  }
-
-  async function handleRecordOutput(e: FormEvent) {
-    e.preventDefault();
-    if (!detailOrder) return;
-    setOutputError(null);
-
-    const itemsToRecord = detailOrder.items.filter(
-      (it) => it.qty_to_bake > 0 && it.actual_bottles_produced === null,
-    );
-    const payloadItems: {
-      order_item_id: number;
-      dough_batches_baked: number;
-      actual_bottles: number;
-    }[] = [];
-    for (const it of itemsToRecord) {
-      const inp = outputInputs[it.id] ?? { batches: String(it.batches_to_bake), bottles: "0" };
-      const batches = Number(inp.batches);
-      const bottles = Number(inp.bottles);
-      if (!Number.isInteger(batches) || batches < 0) {
-        setOutputError(`Enter a valid dough batch count for ${it.product_name}.`);
-        return;
-      }
-      if (!Number.isInteger(bottles) || bottles < 0) {
-        setOutputError(`Enter a valid number of bottles for ${it.product_name}.`);
-        return;
-      }
-      payloadItems.push({
-        order_item_id: it.id,
-        dough_batches_baked: batches,
-        actual_bottles: bottles,
-      });
-    }
-
-    setSaving(true);
-    try {
-      const res = await fetch(`/api/orders/${detailOrder.id}/record-output`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ recorded_at: outputDate, items: payloadItems }),
-      });
-      const data = (await res.json()) as {
-        added_to_ready_stock?: number;
-        warnings?: string[];
-        error?: string;
-      };
-      if (!res.ok) {
-        setOutputError(data.error ?? "Could not record bottles produced.");
-        return;
-      }
-      await loadMasterData();
-      const added = data.added_to_ready_stock ?? 0;
-      const msg =
-        added > 0
-          ? `Recorded! Costs calculated & +${added} bottle${added === 1 ? "" : "s"} added to Ready-stock.`
-          : "Actual bottles & production costs recorded.";
-      await openOrderDetail(detailOrder.id, data.warnings ?? [], msg);
-    } finally {
-      setSaving(false);
-    }
   }
 
   async function handleRecordPayment(e: FormEvent, orderId: number) {
@@ -1040,15 +967,8 @@ export function OrdersPage() {
     );
   }
 
-  // Dedicated Order Detail page (End-of-Day Actual Bottles + Excess to Ready-stock + Event Settlement + Payments)
+  // Dedicated Order Detail page (Status + Breakdown + Event Settlement + Payments)
   if (view === "detail" && detailOrder) {
-    const itemsAwaitingOutput =
-      detailOrder.status !== "cancelled"
-        ? detailOrder.items.filter(
-            (it) => it.qty_to_bake > 0 && it.actual_bottles_produced === null,
-          )
-        : [];
-
     const canSettleEvent =
       detailOrder.channel === "event" &&
       detailOrder.status !== "cancelled" &&
@@ -1204,104 +1124,6 @@ export function OrdersPage() {
             </ul>
           </div>
         </section>
-
-        {/* End-of-Day: Record Actual Bottles Produced -> Excess automatically goes to Ready-stock */}
-        {itemsAwaitingOutput.length > 0 && (
-          <section className="card stack">
-            <div>
-              <h2 style={{ marginBottom: 4 }}>End-of-Day: Record Actual Bottles Produced</h2>
-              <p className="muted">
-                {detailOrder.channel === "showroom"
-                  ? "Enter how many bottles actually came out of the oven. All bottles will be added straight onto your Ready-stock cards."
-                  : "Enter how many bottles actually came out of the oven. Any excess bottles above this order automatically go into Ready-stock."}
-              </p>
-            </div>
-
-            <form className="form" onSubmit={handleRecordOutput}>
-              {itemsAwaitingOutput.map((it) => {
-                const inp = outputInputs[it.id] ?? {
-                  batches: String(it.batches_to_bake),
-                  bottles: String(it.batches_to_bake * it.jars_per_batch),
-                };
-                const actualNum = Number(inp.bottles || 0);
-                const toReady =
-                  detailOrder.channel === "showroom"
-                    ? Math.max(0, actualNum)
-                    : Math.max(0, actualNum - it.qty_to_bake);
-                return (
-                  <div key={it.id} className="line-box">
-                    <div className="section-head" style={{ marginBottom: 8 }}>
-                      <strong>
-                        {it.product_name} (need {it.qty_to_bake} jars · {it.jars_per_batch}/batch)
-                      </strong>
-                      <span className="badge badge-accent">+{toReady} → Ready-stock</span>
-                    </div>
-                    <div className="row-2">
-                      <label className="field">
-                        <span>Dough batches baked</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          required
-                          value={inp.batches}
-                          onChange={(e) => {
-                            const bStr = e.target.value;
-                            const bNum = Number(bStr);
-                            setOutputInputs((prev) => ({
-                              ...prev,
-                              [it.id]: {
-                                batches: bStr,
-                                bottles:
-                                  Number.isInteger(bNum) && bNum >= 0
-                                    ? String(bNum * it.jars_per_batch)
-                                    : inp.bottles,
-                              },
-                            }));
-                          }}
-                        />
-                      </label>
-                      <label className="field">
-                        <span>Actual bottles produced</span>
-                        <input
-                          type="number"
-                          min="0"
-                          step="1"
-                          required
-                          value={inp.bottles}
-                          onChange={(e) =>
-                            setOutputInputs((prev) => ({
-                              ...prev,
-                              [it.id]: { ...inp, bottles: e.target.value },
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
-                  </div>
-                );
-              })}
-
-              <label className="field">
-                <span>Date</span>
-                <input
-                  type="date"
-                  required
-                  value={outputDate}
-                  onChange={(e) => setOutputDate(e.target.value)}
-                />
-              </label>
-
-              {outputError && <p className="inline-error">{outputError}</p>}
-
-              <div className="actions">
-                <button type="submit" className="btn btn-primary" disabled={saving}>
-                  {saving ? "Saving..." : "Save Actual Bottles"}
-                </button>
-              </div>
-            </form>
-          </section>
-        )}
 
         {/* Settle Event / Bazaar */}
         {canSettleEvent && (
