@@ -98,7 +98,11 @@ function compressImageFile(file: File): Promise<string> {
   });
 }
 
-export function ProductsPage() {
+export function ProductsPage({
+  onViewChange,
+}: {
+  onViewChange?: (view: ViewMode) => void;
+} = {}) {
   const [view, setView] = useState<ViewMode>("cards");
   const [rows, setRows] = useState<RecipeListRow[]>([]);
   const [catalog, setCatalog] = useState<IngredientSummary[]>([]);
@@ -106,6 +110,10 @@ export function ProductsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showInactive, setShowInactive] = useState(false);
+
+  useEffect(() => {
+    onViewChange?.(view);
+  }, [view, onViewChange]);
 
   // Add Product form state
   const [newName, setNewName] = useState("");

@@ -6,6 +6,9 @@ type SubTab = "products" | "materials";
 
 export function ProductsHubPage() {
   const [sub, setSub] = useState<SubTab>("products");
+  const [productView, setProductView] = useState<"cards" | "add" | "detail">("cards");
+
+  const showTabs = sub === "materials" || productView === "cards";
 
   return (
     <div className="stack">
@@ -20,28 +23,34 @@ export function ProductsHubPage() {
         </div>
       </div>
 
-      <div className="segmented" role="tablist" aria-label="Products sections">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sub === "products"}
-          className={`seg-btn ${sub === "products" ? "seg-btn-active" : ""}`}
-          onClick={() => setSub("products")}
-        >
-          Products & Recipes
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={sub === "materials"}
-          className={`seg-btn ${sub === "materials" ? "seg-btn-active" : ""}`}
-          onClick={() => setSub("materials")}
-        >
-          Raw Materials & Packaging
-        </button>
-      </div>
+      {showTabs && (
+        <div className="segmented" role="tablist" aria-label="Products sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sub === "products"}
+            className={`seg-btn ${sub === "products" ? "seg-btn-active" : ""}`}
+            onClick={() => setSub("products")}
+          >
+            Products & Recipes
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sub === "materials"}
+            className={`seg-btn ${sub === "materials" ? "seg-btn-active" : ""}`}
+            onClick={() => setSub("materials")}
+          >
+            Raw Materials & Packaging
+          </button>
+        </div>
+      )}
 
-      {sub === "products" ? <ProductsPage /> : <IngredientsPage />}
+      {sub === "products" ? (
+        <ProductsPage onViewChange={setProductView} />
+      ) : (
+        <IngredientsPage />
+      )}
     </div>
   );
 }
