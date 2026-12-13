@@ -143,7 +143,7 @@ export function OrdersPage() {
     });
   }, []);
 
-  const [dateMode, setDateMode] = useState<DateMode>("all");
+  const [dateMode, setDateMode] = useState<DateMode>("day");
   const [selectedDay, setSelectedDay] = useState<string>(() => offsetDateMY(0));
   const [channelFilter, setChannelFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -1351,9 +1351,9 @@ export function OrdersPage() {
         <div className="mode-pills" role="tablist" aria-label="Date range">
           {(
             [
-              { id: "all", label: "All" },
               { id: "day", label: "Day" },
               { id: "week", label: "7 Days" },
+              { id: "all", label: "All" },
             ] as const
           ).map((m) => (
             <button
