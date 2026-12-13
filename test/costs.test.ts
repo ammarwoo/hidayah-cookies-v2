@@ -209,4 +209,44 @@ describe("Order-driven End-of-Day costing & Monthly Costs API", () => {
     expect(totals.other_selling_sen).toBe(15000); // RM150
     expect(totals.grand_total_sen).toBe(205000); // RM2,050
   });
+
+  it("supports creating custom subcategories and adding/deleting overhead & selling costs", async () => {
+    const env = createTestEnv();
+
+    // Add custom overhead subcategory via POST /api/costs/overhead
+    const ov = await jsonReq(env, "/api/costs/overhead", "POST", {
+      month: "2026-12",
+      category: "Kitchen Rent",
+      amount_sen: 80000,
+      note: "Monthly shop lot",
+    });
+    expect(ov.status).toBe(201);
+    const ovId = (ov.data.entry as { id: number }).id;
+
+    // Add custom selling subcategory via POST /api/costs/selling
+    const sc = await jsonReq(env, "/api/costs/selling", "POST", {
+      month: "2026-12",
+      title: "TikTok Ads",
+      amount_sen: 12000,
+      note: "Raya teaser",
+    });
+    expect(sc.status).toBe(201);
+
+    const summary = await jsonReq(env, "/api/costs?month=2026-12", "GET");
+    expect(summary.status).toBe(200);
+    const subs = summary.data.subcategories as { category: string; name: string }[];
+    expect(subs.some((s) => s.category === "overhead" && s.name === "Kitchen Rent")).toBe(true);
+    expect(subs.some((s) => s.category === "selling" && s.name === "TikTok Ads")).toBe(true);
+
+    const totals = summary.data.totals as Record<string, number>;
+    expect(totals.overhead_sen).toBe(80000);
+    expect(totals.other_selling_sen).toBe(12000);
+
+    // Delete overhead entry
+    const del = await jsonReq(env, `/api/costs/overhead/${ovId}`, "DELETE");
+    expect(del.status).toBe(200);
+
+    const afterDel = await jsonReq(env, "/api/costs?month=2026-12", "GET");
+    expect((afterDel.data.totals as Record<string, number>).overhead_sen).toBe(0);
+  });
 });

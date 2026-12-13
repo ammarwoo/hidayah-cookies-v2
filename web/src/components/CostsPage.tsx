@@ -1,13 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { formatRM, parseRMToSen, senToInput } from "../lib/money";
 
-type OverheadCategory =
-  | "electricity"
-  | "gas"
-  | "water"
-  | "oven_usage"
-  | "depreciation"
-  | "cleaning";
+type CostCategory = "overhead" | "selling";
 
 type StaffMember = {
   id: number;
@@ -30,7 +24,7 @@ type LabourEntry = {
 type OverheadEntry = {
   id: number;
   month: string;
-  category: OverheadCategory;
+  category: string;
   amount_sen: number;
   note: string;
 };
@@ -43,12 +37,19 @@ type SellingCostEntry = {
   note: string;
 };
 
+type CostSubcategory = {
+  id: number;
+  category: CostCategory;
+  name: string;
+};
+
 type CostsData = {
   month: string;
   staff: StaffMember[];
   labour: LabourEntry[];
   overhead: OverheadEntry[];
   selling_costs: SellingCostEntry[];
+  subcategories: CostSubcategory[];
   totals: {
     labour_sen: number;
     overhead_sen: number;
@@ -58,14 +59,7 @@ type CostsData = {
   };
 };
 
-const OVERHEAD_META: { id: OverheadCategory; label: string; hint: string }[] = [
-  { id: "electricity", label: "Electricity", hint: "Monthly TNB bill" },
-  { id: "gas", label: "Gas", hint: "Cooking / baking gas" },
-  { id: "water", label: "Water", hint: "Monthly water bill" },
-  { id: "oven_usage", label: "Oven usage", hint: "Dedicated oven energy / maintenance" },
-  { id: "depreciation", label: "Equipment depreciation", hint: "Mixer, oven, trays wear" },
-  { id: "cleaning", label: "Cleaning supplies", hint: "Detergent, sanitizer, cloths" },
-];
+const CREATE_NEW_SUB = "__create_new__";
 
 function currentMonthMY(): string {
   const shifted = new Date(Date.now() + 8 * 60 * 60 * 1000);
@@ -79,7 +73,12 @@ export function CostsPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Add staff form
+  // View mode: main overview or dedicated Add Cost screen
+  const [view, setView] = useState<"list" | "add">("list");
+  const [costFilter, setCostFilter] = useState<"all" | CostCategory>("all");
+
+  // Add staff toggle & form (kept subtle since staff rarely changes)
+  const [showAddStaff, setShowAddStaff] = useState(false);
   const [newStaffName, setNewStaffName] = useState("");
   const [newStaffRateRM, setNewStaffRateRM] = useState("8.00");
 
@@ -88,22 +87,14 @@ export function CostsPage() {
     Record<number, { hours: string; rateRM: string; note: string }>
   >({});
 
-  // Overhead inputs per category
-  const [overheadDraft, setOverheadDraft] = useState<
-    Record<OverheadCategory, { amountRM: string; note: string }>
-  >({
-    electricity: { amountRM: "", note: "" },
-    gas: { amountRM: "", note: "" },
-    water: { amountRM: "", note: "" },
-    oven_usage: { amountRM: "", note: "" },
-    depreciation: { amountRM: "", note: "" },
-    cleaning: { amountRM: "", note: "" },
-  });
-
-  // Add selling cost form
-  const [sellTitle, setSellTitle] = useState("");
-  const [sellAmountRM, setSellAmountRM] = useState("");
-  const [sellNote, setSellNote] = useState("");
+  // Add New Cost form state
+  const [costMonth, setCostMonth] = useState(currentMonthMY);
+  const [costCategory, setCostCategory] = useState<CostCategory>("overhead");
+  const [selectedSub, setSelectedSub] = useState("");
+  const [customSubName, setCustomSubName] = useState("");
+  const [costAmountRM, setCostAmountRM] = useState("");
+  const [costNote, setCostNote] = useState("");
+  const [savingCost, setSavingCost] = useState(false);
 
   async function loadCosts(targetMonth: string) {
     setLoading(true);
@@ -127,20 +118,6 @@ export function CostsPage() {
         };
       }
       setLabourDraft(labMap);
-
-      // Hydrate overhead drafts
-      const ovMap = {
-        electricity: { amountRM: "", note: "" },
-        gas: { amountRM: "", note: "" },
-        water: { amountRM: "", note: "" },
-        oven_usage: { amountRM: "", note: "" },
-        depreciation: { amountRM: "", note: "" },
-        cleaning: { amountRM: "", note: "" },
-      };
-      for (const o of json.overhead) {
-        ovMap[o.category] = { amountRM: senToInput(o.amount_sen), note: o.note };
-      }
-      setOverheadDraft(ovMap);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load costs");
     } finally {
@@ -151,6 +128,78 @@ export function CostsPage() {
   useEffect(() => {
     void loadCosts(month);
   }, [month]);
+
+  const filteredSubcategories = useMemo(() => {
+    return (data?.subcategories ?? []).filter((s) => s.category === costCategory);
+  }, [data?.subcategories, costCategory]);
+
+  function openAddCost() {
+    setError(null);
+    setCostMonth(month);
+    setCostCategory("overhead");
+    const firstOv = (data?.subcategories ?? []).find((s) => s.category === "overhead");
+    setSelectedSub(firstOv ? firstOv.name : CREATE_NEW_SUB);
+    setCustomSubName("");
+    setCostAmountRM("");
+    setCostNote("");
+    setView("add");
+  }
+
+  function handleCategoryChange(nextCat: CostCategory) {
+    setCostCategory(nextCat);
+    const first = (data?.subcategories ?? []).find((s) => s.category === nextCat);
+    setSelectedSub(first ? first.name : CREATE_NEW_SUB);
+    setCustomSubName("");
+  }
+
+  async function handleSaveNewCost(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+
+    const subName = selectedSub === CREATE_NEW_SUB ? customSubName.trim() : selectedSub.trim();
+    if (!subName) {
+      setError("Please choose or enter a subcategory name.");
+      return;
+    }
+    const amountSen = parseRMToSen(costAmountRM);
+    if (amountSen === null || amountSen <= 0) {
+      setError("Enter a valid RM amount greater than 0.");
+      return;
+    }
+
+    setSavingCost(true);
+    try {
+      const endpoint = costCategory === "overhead" ? "/api/costs/overhead" : "/api/costs/selling";
+      const payload =
+        costCategory === "overhead"
+          ? { month: costMonth, category: subName, amount_sen: amountSen, note: costNote.trim() }
+          : { month: costMonth, title: subName, amount_sen: amountSen, note: costNote.trim() };
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error ?? "Failed to save cost.");
+      }
+
+      setNotice(
+        `Saved ${costCategory === "overhead" ? "Production Overhead" : "Other Selling"}: ${subName} (${formatRM(amountSen)}).`,
+      );
+      setView("list");
+      if (costMonth !== month) {
+        setMonth(costMonth);
+      } else {
+        await loadCosts(month);
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to save cost.");
+    } finally {
+      setSavingCost(false);
+    }
+  }
 
   async function handleAddStaff(e: FormEvent) {
     e.preventDefault();
@@ -167,6 +216,7 @@ export function CostsPage() {
       return;
     }
     setNewStaffName("");
+    setShowAddStaff(false);
     setNotice("Staff member added.");
     await loadCosts(month);
   }
@@ -204,66 +254,37 @@ export function CostsPage() {
     await loadCosts(month);
   }
 
-  async function handleSaveOverhead(cat: OverheadCategory) {
-    setError(null);
-    const d = overheadDraft[cat];
-    const amountSen = parseRMToSen(d.amountRM || "0");
-    if (amountSen === null) {
-      setError("Enter a valid RM amount.");
-      return;
-    }
-    const res = await fetch("/api/costs/overhead", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        month,
-        category: cat,
-        amount_sen: amountSen,
-        note: d.note.trim(),
-      }),
-    });
-    if (!res.ok) {
-      setError("Failed to save overhead cost.");
-      return;
-    }
-    setNotice("Production overhead saved.");
+  async function handleDeleteCost(kind: CostCategory, id: number, label: string) {
+    if (!window.confirm(`Delete "${label}"?`)) return;
+    const url = kind === "overhead" ? `/api/costs/overhead/${id}` : `/api/costs/selling/${id}`;
+    await fetch(url, { method: "DELETE" });
+    setNotice(`Deleted "${label}".`);
     await loadCosts(month);
   }
 
-  async function handleAddSellingCost(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    const amountSen = parseRMToSen(sellAmountRM);
-    if (!sellTitle.trim() || amountSen === null) {
-      setError("Enter a description and valid RM amount.");
-      return;
-    }
-    const res = await fetch("/api/costs/selling", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        month,
-        title: sellTitle.trim(),
-        amount_sen: amountSen,
-        note: sellNote.trim(),
-      }),
-    });
-    if (!res.ok) {
-      setError("Failed to add selling cost.");
-      return;
-    }
-    setSellTitle("");
-    setSellAmountRM("");
-    setSellNote("");
-    setNotice("Selling cost added.");
-    await loadCosts(month);
-  }
-
-  async function handleDeleteSellingCost(id: number) {
-    if (!window.confirm("Delete this selling cost?")) return;
-    await fetch(`/api/costs/selling/${id}`, { method: "DELETE" });
-    await loadCosts(month);
-  }
+  const unifiedCosts = useMemo(() => {
+    const ov = (data?.overhead ?? []).map((o) => ({
+      key: `ov-${o.id}`,
+      id: o.id,
+      kind: "overhead" as CostCategory,
+      categoryLabel: "Production Overhead",
+      subcategory: o.category,
+      note: o.note,
+      amount_sen: o.amount_sen,
+    }));
+    const sc = (data?.selling_costs ?? []).map((s) => ({
+      key: `sc-${s.id}`,
+      id: s.id,
+      kind: "selling" as CostCategory,
+      categoryLabel: "Other Selling",
+      subcategory: s.title,
+      note: s.note,
+      amount_sen: s.amount_sen,
+    }));
+    const all = [...ov, ...sc];
+    if (costFilter === "all") return all;
+    return all.filter((c) => c.kind === costFilter);
+  }, [data?.overhead, data?.selling_costs, costFilter]);
 
   const totals = data?.totals ?? {
     labour_sen: 0,
@@ -272,6 +293,116 @@ export function CostsPage() {
     other_selling_sen: 0,
     grand_total_sen: 0,
   };
+
+  if (view === "add") {
+    return (
+      <div className="stack">
+        <div className="toolbar">
+          <button type="button" className="btn btn-sm" onClick={() => setView("list")}>
+            ← Back to Costs
+          </button>
+          <h2 style={{ margin: 0 }}>Add New Cost</h2>
+        </div>
+
+        {error && <p className="inline-error">{error}</p>}
+
+        <form className="card stack" onSubmit={handleSaveNewCost}>
+          <div className="row-2">
+            <label className="field">
+              <span>Month *</span>
+              <input
+                type="month"
+                required
+                value={costMonth}
+                onChange={(e) => setCostMonth(e.target.value)}
+              />
+            </label>
+
+            <label className="field">
+              <span>Category *</span>
+              <select
+                value={costCategory}
+                onChange={(e) => handleCategoryChange(e.target.value as CostCategory)}
+              >
+                <option value="overhead">Production Overhead</option>
+                <option value="selling">Other Selling Costs</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="row-2">
+            <label className="field">
+              <span>Subcategory *</span>
+              <select
+                value={selectedSub}
+                onChange={(e) => setSelectedSub(e.target.value)}
+              >
+                {filteredSubcategories.map((sub) => (
+                  <option key={sub.id} value={sub.name}>
+                    {sub.name}
+                  </option>
+                ))}
+                <option value={CREATE_NEW_SUB}>+ Create new subcategory...</option>
+              </select>
+            </label>
+
+            <label className="field">
+              <span>Amount (RM) *</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                required
+                placeholder="e.g. 150.00"
+                value={costAmountRM}
+                onChange={(e) => setCostAmountRM(e.target.value)}
+              />
+            </label>
+          </div>
+
+          {selectedSub === CREATE_NEW_SUB && (
+            <label className="field">
+              <span>New Subcategory Name *</span>
+              <input
+                type="text"
+                required
+                autoFocus
+                placeholder={
+                  costCategory === "overhead"
+                    ? "e.g. Kitchen Rent, Oven Repair, Internet"
+                    : "e.g. TikTok Ads, Bazaar Permit, Extra Courier"
+                }
+                value={customSubName}
+                onChange={(e) => setCustomSubName(e.target.value)}
+              />
+              <span className="muted" style={{ fontSize: "0.75rem" }}>
+                This subcategory will be saved so you can select it again next month.
+              </span>
+            </label>
+          )}
+
+          <label className="field">
+            <span>Note (optional)</span>
+            <input
+              type="text"
+              placeholder="e.g. TNB bill December, Booth at Shah Alam"
+              value={costNote}
+              onChange={(e) => setCostNote(e.target.value)}
+            />
+          </label>
+
+          <div className="toolbar">
+            <button type="submit" className="btn btn-primary" disabled={savingCost}>
+              {savingCost ? "Saving..." : "Save Cost"}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setView("list")}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="stack">
@@ -283,10 +414,15 @@ export function CostsPage() {
             Direct labour (hours × rate), production overhead, and selling costs for {month}.
           </p>
         </div>
-        <label className="field" style={{ minWidth: 160 }}>
-          <span>Month</span>
-          <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
-        </label>
+        <div className="toolbar" style={{ alignItems: "end" }}>
+          <label className="field" style={{ minWidth: 160 }}>
+            <span>Month</span>
+            <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
+          </label>
+          <button type="button" className="btn btn-primary" onClick={openAddCost}>
+            + Add New Cost
+          </button>
+        </div>
       </div>
 
       <div className="kpi-row-4">
@@ -338,38 +474,54 @@ export function CostsPage() {
         </section>
       ) : (
         <>
-          {/* 1. Direct Labour */}
+          {/* 1. Direct Labour (same staff each month) */}
           <section className="card stack">
             <div className="section-head" style={{ marginBottom: 0 }}>
-              <h2>1. Direct Labour ({formatRM(totals.labour_sen)})</h2>
+              <div>
+                <h2 style={{ marginBottom: 2 }}>
+                  Direct Labour ({formatRM(totals.labour_sen)})
+                </h2>
+                <p className="muted" style={{ fontSize: "0.78rem" }}>
+                  Enter monthly hours × hourly rate for your staff.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setShowAddStaff((v) => !v)}
+              >
+                {showAddStaff ? "Close" : "+ Add Staff"}
+              </button>
             </div>
 
-            <form className="pay-form" style={{ marginTop: 0 }} onSubmit={handleAddStaff}>
-              <input
-                type="text"
-                required
-                placeholder="New staff name (e.g. Aina)"
-                value={newStaffName}
-                onChange={(e) => setNewStaffName(e.target.value)}
-              />
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="Default RM/hr"
-                value={newStaffRateRM}
-                onChange={(e) => setNewStaffRateRM(e.target.value)}
-              />
-              <span className="muted" style={{ fontSize: "0.78rem", alignSelf: "center" }}>
-                Saved rate freezes per month
-              </span>
-              <button type="submit" className="btn btn-sm">
-                + Add Staff
-              </button>
-            </form>
+            {showAddStaff && (
+              <form className="pay-form" style={{ marginTop: 0 }} onSubmit={handleAddStaff}>
+                <input
+                  type="text"
+                  required
+                  placeholder="New staff name (e.g. Aina)"
+                  value={newStaffName}
+                  onChange={(e) => setNewStaffName(e.target.value)}
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  placeholder="Default RM/hr"
+                  value={newStaffRateRM}
+                  onChange={(e) => setNewStaffRateRM(e.target.value)}
+                />
+                <span className="muted" style={{ fontSize: "0.78rem", alignSelf: "center" }}>
+                  Saved rate freezes per month
+                </span>
+                <button type="submit" className="btn btn-primary btn-sm">
+                  Save Staff
+                </button>
+              </form>
+            )}
 
             {data && data.staff.length === 0 ? (
-              <p className="muted">Add a staff member above to record monthly working hours.</p>
+              <p className="muted">Click "+ Add Staff" above to add your first staff member.</p>
             ) : (
               <ul className="list">
                 {(data?.staff ?? []).map((s) => {
@@ -436,130 +588,109 @@ export function CostsPage() {
             )}
           </section>
 
-          {/* 2. Production Overhead */}
-          <section className="card stack">
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h2>2. Production Overhead ({formatRM(totals.overhead_sen)})</h2>
+          {/* 2. Monthly Overhead & Selling Costs */}
+          <section className="table-card">
+            <div className="table-toolbar" style={{ flexWrap: "wrap", gap: 10 }}>
+              <div>
+                <strong style={{ fontSize: "0.95rem" }}>
+                  Overhead & Selling Costs (
+                  {formatRM(
+                    totals.overhead_sen +
+                      totals.other_selling_sen +
+                      totals.order_delivery_cost_sen,
+                  )}
+                  )
+                </strong>
+                <div className="muted" style={{ fontSize: "0.75rem" }}>
+                  Click "+ Add New Cost" to record overhead or selling expenses with custom
+                  subcategories.
+                </div>
+              </div>
+
+              <div className="toolbar" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${costFilter === "all" ? "btn-primary" : ""}`}
+                  onClick={() => setCostFilter("all")}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${costFilter === "overhead" ? "btn-primary" : ""}`}
+                  onClick={() => setCostFilter("overhead")}
+                >
+                  Production Overhead
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${costFilter === "selling" ? "btn-primary" : ""}`}
+                  onClick={() => setCostFilter("selling")}
+                >
+                  Other Selling
+                </button>
+              </div>
             </div>
 
-            <div className="stack">
-              {OVERHEAD_META.map((cat) => {
-                const d = overheadDraft[cat.id];
-                return (
-                  <div key={cat.id} className="line-box">
-                    <div className="pay-form" style={{ marginTop: 0, alignItems: "center" }}>
-                      <div>
-                        <strong style={{ fontSize: "0.875rem" }}>{cat.label}</strong>
-                        <div className="muted" style={{ fontSize: "0.75rem" }}>
-                          {cat.hint}
-                        </div>
-                      </div>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="Amount (RM)"
-                        value={d.amountRM}
-                        onChange={(e) =>
-                          setOverheadDraft((prev) => ({
-                            ...prev,
-                            [cat.id]: { ...d, amountRM: e.target.value },
-                          }))
-                        }
-                      />
-                      <input
-                        type="text"
-                        placeholder="Note (optional)"
-                        value={d.note}
-                        onChange={(e) =>
-                          setOverheadDraft((prev) => ({
-                            ...prev,
-                            [cat.id]: { ...d, note: e.target.value },
-                          }))
-                        }
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => void handleSaveOverhead(cat.id)}
-                      >
-                        Save
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 3. Other Selling Costs (with auto-pulled Order Delivery Costs) */}
-          <section className="card stack">
-            <div className="section-head" style={{ marginBottom: 0 }}>
-              <h2>
-                3. Other Selling Costs (
-                {formatRM(totals.order_delivery_cost_sen + totals.other_selling_sen)})
-              </h2>
+            <div style={{ padding: "10px 16px 0" }}>
+              <div className="total-bar">
+                <span>
+                  Order Delivery Costs (auto-totaled from Delivery orders in {month} — no double
+                  counting)
+                </span>
+                <strong>{formatRM(totals.order_delivery_cost_sen)}</strong>
+              </div>
             </div>
 
-            <div className="total-bar">
-              <span>
-                Order Delivery Costs (auto-totaled from Delivery orders in {month} — no double
-                counting)
-              </span>
-              <strong>{formatRM(totals.order_delivery_cost_sen)}</strong>
-            </div>
-
-            <form className="pay-form" style={{ marginTop: 0 }} onSubmit={handleAddSellingCost}>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Bazaar booth rental, Ads, Extra courier"
-                value={sellTitle}
-                onChange={(e) => setSellTitle(e.target.value)}
-              />
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                required
-                placeholder="Amount (RM)"
-                value={sellAmountRM}
-                onChange={(e) => setSellAmountRM(e.target.value)}
-              />
-              <input
-                type="text"
-                placeholder="Note (optional)"
-                value={sellNote}
-                onChange={(e) => setSellNote(e.target.value)}
-              />
-              <button type="submit" className="btn btn-primary btn-sm">
-                + Add Cost
-              </button>
-            </form>
-
-            {data && data.selling_costs.length > 0 ? (
-              <ul className="mini-list">
-                {data.selling_costs.map((sc) => (
-                  <li key={sc.id}>
-                    <span>
-                      <strong>{sc.title}</strong>
-                      {sc.note ? ` — ${sc.note}` : ""}
-                    </span>
-                    <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <strong>{formatRM(sc.amount_sen)}</strong>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-danger"
-                        onClick={() => void handleDeleteSellingCost(sc.id)}
-                      >
-                        Delete
-                      </button>
-                    </span>
-                  </li>
-                ))}
-              </ul>
+            {unifiedCosts.length === 0 ? (
+              <p className="muted" style={{ padding: 16 }}>
+                No costs recorded in this category for {month}. Click "+ Add New Cost" to add one.
+              </p>
             ) : (
-              <p className="muted">No extra selling costs recorded for {month}.</p>
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Category</th>
+                      <th>Subcategory</th>
+                      <th>Note</th>
+                      <th className="td-num">Amount</th>
+                      <th className="td-num">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {unifiedCosts.map((c) => (
+                      <tr key={c.key} style={{ cursor: "default" }}>
+                        <td>
+                          <span
+                            className={`badge ${
+                              c.kind === "overhead" ? "badge-accent" : "badge-status-ready"
+                            }`}
+                          >
+                            {c.categoryLabel}
+                          </span>
+                        </td>
+                        <td>
+                          <strong>{c.subcategory}</strong>
+                        </td>
+                        <td className="muted">{c.note || "—"}</td>
+                        <td className="td-num">
+                          <strong>{formatRM(c.amount_sen)}</strong>
+                        </td>
+                        <td className="td-num">
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            onClick={() => void handleDeleteCost(c.kind, c.id, c.subcategory)}
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </section>
         </>

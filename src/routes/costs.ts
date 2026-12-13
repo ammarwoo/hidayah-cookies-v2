@@ -3,20 +3,29 @@ import { isValidMonth, todayMY } from "../lib/dates";
 import { isNonNegativeInt, isPositiveInt } from "../lib/money";
 import type { AppEnv } from "../types";
 
-export const OVERHEAD_CATEGORIES = [
-  "electricity",
-  "gas",
-  "water",
-  "oven_usage",
-  "depreciation",
-  "cleaning",
-] as const;
+export const LEGACY_OVERHEAD_LABELS: Record<string, string> = {
+  electricity: "Electricity",
+  gas: "Gas",
+  water: "Water",
+  oven_usage: "Oven usage",
+  depreciation: "Equipment depreciation",
+  cleaning: "Cleaning supplies",
+};
 
-export type OverheadCategory = (typeof OVERHEAD_CATEGORIES)[number];
-
-export function isOverheadCategory(v: unknown): v is OverheadCategory {
-  return typeof v === "string" && (OVERHEAD_CATEGORIES as readonly string[]).includes(v);
+function normalizeOverheadSubcategory(v: unknown): string {
+  if (typeof v !== "string") return "";
+  const trimmed = v.trim();
+  if (!trimmed) return "";
+  return LEGACY_OVERHEAD_LABELS[trimmed.toLowerCase()] ?? trimmed;
 }
+
+type CostSubcategoryRow = {
+  id: number;
+  category: "overhead" | "selling";
+  name: string;
+  is_active: number;
+  created_at: string;
+};
 
 type StaffRow = {
   id: number;
@@ -41,7 +50,7 @@ type StaffHoursRow = {
 type OverheadRow = {
   id: number;
   month: string;
-  category: OverheadCategory;
+  category: string;
   amount_sen: number;
   note: string;
   updated_at: string;
@@ -80,7 +89,7 @@ costsRoutes.get("/", async (c) => {
     .all<StaffHoursRow>();
 
   const { results: overhead } = await c.env.DB.prepare(
-    "SELECT * FROM monthly_overhead WHERE month = ? ORDER BY category ASC",
+    "SELECT * FROM monthly_overhead WHERE month = ? ORDER BY id DESC",
   )
     .bind(month)
     .all<OverheadRow>();
@@ -90,6 +99,10 @@ costsRoutes.get("/", async (c) => {
   )
     .bind(month)
     .all<SellingCostRow>();
+
+  const { results: subcategories } = await c.env.DB.prepare(
+    "SELECT * FROM cost_subcategories WHERE is_active = 1 ORDER BY category ASC, name COLLATE NOCASE ASC",
+  ).all<CostSubcategoryRow>();
 
   // Auto-total real delivery costs from non-cancelled Delivery orders in this month (no double counting)
   const deliveryRow = await c.env.DB.prepare(
@@ -113,6 +126,7 @@ costsRoutes.get("/", async (c) => {
     labour,
     overhead,
     selling_costs: sellingCosts,
+    subcategories,
     totals: {
       labour_sen: totalLabourSen,
       overhead_sen: totalOverheadSen,
@@ -250,7 +264,74 @@ costsRoutes.put("/labour", async (c) => {
   return c.json({ entry });
 });
 
-// Upsert monthly production overhead (replaces existing value for same month + category)
+// Create (or return existing) subcategory under overhead or selling
+costsRoutes.post("/subcategories", async (c) => {
+  let body: Record<string, unknown>;
+  try {
+    body = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const category = body.category;
+  if (category !== "overhead" && category !== "selling") {
+    return c.json({ error: "Category must be 'overhead' or 'selling'" }, 400);
+  }
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  if (!name) return c.json({ error: "Subcategory name is required" }, 400);
+
+  await c.env.DB.prepare(
+    "INSERT OR IGNORE INTO cost_subcategories (category, name) VALUES (?, ?)",
+  )
+    .bind(category, name)
+    .run();
+
+  const subcategory = await c.env.DB.prepare(
+    "SELECT * FROM cost_subcategories WHERE category = ? AND name = ? COLLATE NOCASE",
+  )
+    .bind(category, name)
+    .first<CostSubcategoryRow>();
+
+  return c.json({ subcategory }, 201);
+});
+
+// Add a Production Overhead entry (supports any custom subcategory & multiple entries per month)
+costsRoutes.post("/overhead", async (c) => {
+  let body: Record<string, unknown>;
+  try {
+    body = (await c.req.json()) as Record<string, unknown>;
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  if (!isValidMonth(body.month)) return c.json({ error: "Month must be YYYY-MM" }, 400);
+  const sub = normalizeOverheadSubcategory(body.category);
+  if (!sub) return c.json({ error: "Subcategory is required" }, 400);
+  if (!isNonNegativeInt(body.amount_sen)) {
+    return c.json({ error: "Amount must be 0 or more (in sen)" }, 400);
+  }
+  const note = typeof body.note === "string" ? body.note.trim() : "";
+
+  await c.env.DB.prepare(
+    "INSERT OR IGNORE INTO cost_subcategories (category, name) VALUES ('overhead', ?)",
+  )
+    .bind(sub)
+    .run();
+
+  const inserted = await c.env.DB.prepare(
+    "INSERT INTO monthly_overhead (month, category, amount_sen, note) VALUES (?, ?, ?, ?)",
+  )
+    .bind(body.month, sub, body.amount_sen, note)
+    .run();
+
+  const entry = await c.env.DB.prepare("SELECT * FROM monthly_overhead WHERE id = ?")
+    .bind(inserted.meta.last_row_id)
+    .first<OverheadRow>();
+
+  return c.json({ entry }, 201);
+});
+
+// Upsert monthly production overhead (backwards-compatible)
 costsRoutes.put("/overhead", async (c) => {
   let body: Record<string, unknown>;
   try {
@@ -260,11 +341,9 @@ costsRoutes.put("/overhead", async (c) => {
   }
 
   if (!isValidMonth(body.month)) return c.json({ error: "Month must be YYYY-MM" }, 400);
-  if (!isOverheadCategory(body.category)) {
-    return c.json(
-      { error: "Category must be electricity, gas, water, oven_usage, depreciation, or cleaning" },
-      400,
-    );
+  const sub = normalizeOverheadSubcategory(body.category);
+  if (!sub) {
+    return c.json({ error: "Subcategory is required" }, 400);
   }
   if (!isNonNegativeInt(body.amount_sen)) {
     return c.json({ error: "Amount must be 0 or more (in sen)" }, 400);
@@ -272,23 +351,52 @@ costsRoutes.put("/overhead", async (c) => {
   const note = typeof body.note === "string" ? body.note.trim() : "";
 
   await c.env.DB.prepare(
-    `INSERT INTO monthly_overhead (month, category, amount_sen, note)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT (month, category) DO UPDATE SET
-       amount_sen = excluded.amount_sen,
-       note = excluded.note,
-       updated_at = datetime('now')`,
+    "INSERT OR IGNORE INTO cost_subcategories (category, name) VALUES ('overhead', ?)",
   )
-    .bind(body.month, body.category, body.amount_sen, note)
+    .bind(sub)
     .run();
 
-  const entry = await c.env.DB.prepare(
-    "SELECT * FROM monthly_overhead WHERE month = ? AND category = ?",
+  const existing = await c.env.DB.prepare(
+    "SELECT id FROM monthly_overhead WHERE month = ? AND category = ? COLLATE NOCASE ORDER BY id DESC LIMIT 1",
   )
-    .bind(body.month, body.category)
+    .bind(body.month, sub)
+    .first<{ id: number }>();
+
+  let entryId: number;
+  if (existing) {
+    await c.env.DB.prepare(
+      "UPDATE monthly_overhead SET amount_sen = ?, note = ?, updated_at = datetime('now') WHERE id = ?",
+    )
+      .bind(body.amount_sen, note, existing.id)
+      .run();
+    entryId = existing.id;
+  } else {
+    const inserted = await c.env.DB.prepare(
+      "INSERT INTO monthly_overhead (month, category, amount_sen, note) VALUES (?, ?, ?, ?)",
+    )
+      .bind(body.month, sub, body.amount_sen, note)
+      .run();
+    entryId = inserted.meta.last_row_id;
+  }
+
+  const entry = await c.env.DB.prepare("SELECT * FROM monthly_overhead WHERE id = ?")
+    .bind(entryId)
     .first<OverheadRow>();
 
   return c.json({ entry });
+});
+
+costsRoutes.delete("/overhead/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!isPositiveInt(id)) return c.json({ error: "Invalid ID" }, 400);
+
+  const existing = await c.env.DB.prepare("SELECT id FROM monthly_overhead WHERE id = ?")
+    .bind(id)
+    .first<{ id: number }>();
+  if (!existing) return c.json({ error: "Overhead entry not found" }, 404);
+
+  await c.env.DB.prepare("DELETE FROM monthly_overhead WHERE id = ?").bind(id).run();
+  return c.json({ deleted: true, id });
 });
 
 // Add an Other Selling Cost entry (booth rental, ads, extra delivery, etc.)
@@ -302,11 +410,17 @@ costsRoutes.post("/selling", async (c) => {
 
   if (!isValidMonth(body.month)) return c.json({ error: "Month must be YYYY-MM" }, 400);
   const title = typeof body.title === "string" ? body.title.trim() : "";
-  if (!title) return c.json({ error: "Description / title is required" }, 400);
+  if (!title) return c.json({ error: "Subcategory / description is required" }, 400);
   if (!isNonNegativeInt(body.amount_sen)) {
     return c.json({ error: "Amount must be 0 or more (in sen)" }, 400);
   }
   const note = typeof body.note === "string" ? body.note.trim() : "";
+
+  await c.env.DB.prepare(
+    "INSERT OR IGNORE INTO cost_subcategories (category, name) VALUES ('selling', ?)",
+  )
+    .bind(title)
+    .run();
 
   const inserted = await c.env.DB.prepare(
     "INSERT INTO monthly_selling_costs (month, title, amount_sen, note) VALUES (?, ?, ?, ?)",
