@@ -62,6 +62,8 @@ type OrderItemRow = {
   stock_source: "ready_stock" | "new_batch";
   qty_from_ready_stock: number;
   qty_to_bake: number;
+  qty_allocated: number;
+  production_date: string;
   actual_bottles_produced: number | null;
   excess_to_ready_stock: number;
   dough_batches_baked: number;
@@ -596,8 +598,8 @@ ordersRoutes.post("/", async (c) => {
   const statements = itemsCheck.items.map((item) =>
     c.env.DB.prepare(
       `INSERT INTO order_items
-         (order_id, product_id, qty, unit_price_sen, dough_batches_suggested, stock_source, qty_from_ready_stock, qty_to_bake)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (order_id, product_id, qty, unit_price_sen, dough_batches_suggested, stock_source, qty_from_ready_stock, qty_to_bake, qty_allocated, production_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       orderId,
       item.product_id,
@@ -607,6 +609,8 @@ ordersRoutes.post("/", async (c) => {
       item.stock_source,
       item.qty_from_ready_stock,
       item.qty_to_bake,
+      item.qty_from_ready_stock,
+      targetDateRaw,
     ),
   );
 

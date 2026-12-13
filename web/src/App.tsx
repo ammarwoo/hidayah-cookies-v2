@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CostsPage } from "./components/CostsPage";
 import { CustomersPage } from "./components/CustomersPage";
+import { DailyProductionPage } from "./components/DailyProductionPage";
 import { DashboardPage } from "./components/DashboardPage";
 import { IngredientsPage } from "./components/IngredientsPage";
 import { OrdersPage } from "./components/OrdersPage";
@@ -10,6 +11,7 @@ import { ReadyStockPage } from "./components/ReadyStockPage";
 type RouteKey =
   | "dashboard"
   | "orders"
+  | "production"
   | "ready_stock"
   | "products"
   | "inventory"
@@ -55,6 +57,8 @@ export function App() {
     switch (route) {
       case "orders":
         return <OrdersPage />;
+      case "production":
+        return <DailyProductionPage />;
       case "ready_stock":
         return <ReadyStockPage />;
       case "products":
@@ -115,6 +119,7 @@ export function App() {
             [
               { id: "dashboard", label: "Dashboard" },
               { id: "orders", label: "Orders" },
+              { id: "production", label: "Production" },
               { id: "ready_stock", label: "Ready-stock" },
               { id: "products", label: "Products" },
               { id: "inventory", label: "Inventory" },
@@ -153,6 +158,7 @@ export function App() {
           {(
             [
               { id: "orders", label: "Orders" },
+              { id: "production", label: "Bake" },
               { id: "ready_stock", label: "Stock" },
               { id: "products", label: "Products" },
               { id: "inventory", label: "Inventory" },
