@@ -454,3 +454,197 @@ dashboardRoutes.get("/", async (c) => {
     negative_alerts: negativeAlerts,
   });
 });
+
+// Yearly & Year-by-Year Dashboard endpoint
+dashboardRoutes.get("/yearly", async (c) => {
+  const yearParam = (c.req.query("year") ?? "").trim();
+  const currentYear = todayMY().slice(0, 4);
+  const year = yearParam || currentYear;
+  if (!/^\d{4}$/.test(year)) {
+    return c.json({ error: "Year must be YYYY" }, 400);
+  }
+
+  const stockSummaries = await listProductStockSummaries(c.env.DB);
+  const stockMap = new Map<number, ProductStockSummary>();
+  for (const s of stockSummaries) stockMap.set(s.product_id, s);
+
+  // Discover all distinct years with any orders or costs
+  const { results: yearRows } = await c.env.DB.prepare(
+    `SELECT DISTINCT y FROM (
+       SELECT substr(target_date, 1, 4) AS y FROM orders WHERE status != 'cancelled'
+       UNION
+       SELECT substr(month, 1, 4) AS y FROM staff_monthly_hours
+       UNION
+       SELECT substr(month, 1, 4) AS y FROM monthly_overhead
+       UNION
+       SELECT substr(month, 1, 4) AS y FROM monthly_selling_costs
+     ) WHERE y GLOB '[0-9][0-9][0-9][0-9]' ORDER BY y DESC`,
+  ).all<{ y: string }>();
+
+  const yearSet = new Set<string>(yearRows.map((r) => r.y));
+  yearSet.add(currentYear);
+  yearSet.add(year);
+  const availableYears = Array.from(yearSet).sort((a, b) => b.localeCompare(a));
+
+  async function summarizeFullYear(targetYear: string) {
+    const monthsOfYear = Array.from({ length: 12 }, (_, i) => ({
+      month: `${targetYear}-${String(i + 1).padStart(2, "0")}`,
+      label: SHORT_MONTHS[i],
+    }));
+    const metrics = await Promise.all(
+      monthsOfYear.map((m) => computeMonthMetrics(c.env.DB, m.month, stockMap)),
+    );
+
+    let salesSen = 0;
+    let moneyReceivedSen = 0;
+    let outstandingSen = 0;
+    let matchedProfitSen = 0;
+    let cashProfitSen = 0;
+    let cogsSen = 0;
+    let wastageSen = 0;
+    let labourSen = 0;
+    let overheadSen = 0;
+    let orderDeliveryCostSen = 0;
+    let otherSellingSen = 0;
+    let ingredientsPurchasedSen = 0;
+
+    const prodAgg = new Map<number, { jars_sold: number; revenue_sen: number; cogs_sen: number }>();
+
+    const monthlySeries = monthsOfYear.map((m, idx) => {
+      const cur = metrics[idx];
+      salesSen += cur.salesSen;
+      moneyReceivedSen += cur.moneyReceivedSen;
+      outstandingSen += cur.outstandingSen;
+      matchedProfitSen += cur.matchedProfitSen;
+      cashProfitSen += cur.cashProfitSen;
+      cogsSen += cur.totalCogsSen;
+      wastageSen += cur.totalWastageSen;
+      labourSen += cur.labourSen;
+      overheadSen += cur.overheadSen;
+      orderDeliveryCostSen += cur.orderDeliveryCostSen;
+      otherSellingSen += cur.otherSellingSen;
+      ingredientsPurchasedSen += cur.ingredientsPurchasedSen;
+
+      for (const [pid, agg] of cur.prodAggMap.entries()) {
+        const prev = prodAgg.get(pid) ?? { jars_sold: 0, revenue_sen: 0, cogs_sen: 0 };
+        prev.jars_sold += agg.jars_sold;
+        prev.revenue_sen += agg.revenue_sen;
+        prev.cogs_sen += agg.cogs_sen;
+        prodAgg.set(pid, prev);
+      }
+
+      return {
+        month: m.month,
+        label: m.label,
+        sales_sen: cur.salesSen,
+        money_received_sen: cur.moneyReceivedSen,
+        total_costs_sen: cur.totalMatchedCostsSen,
+        profit_sen: cur.matchedProfitSen,
+      };
+    });
+
+    const totalCostsSen =
+      cogsSen + wastageSen + labourSen + overheadSen + orderDeliveryCostSen + otherSellingSen;
+    const profitMarginPct =
+      salesSen > 0 ? Number(((matchedProfitSen / salesSen) * 100).toFixed(1)) : 0;
+
+    return {
+      year: targetYear,
+      salesSen,
+      moneyReceivedSen,
+      outstandingSen,
+      matchedProfitSen,
+      cashProfitSen,
+      totalCostsSen,
+      profitMarginPct,
+      cogsSen,
+      wastageSen,
+      labourSen,
+      overheadSen,
+      orderDeliveryCostSen,
+      otherSellingSen,
+      ingredientsPurchasedSen,
+      monthlySeries,
+      prodAgg,
+    };
+  }
+
+  // Compute selected year + year-by-year comparison for all available years
+  const allYearSummaries = await Promise.all(availableYears.map((y) => summarizeFullYear(y)));
+  const selected = allYearSummaries.find((s) => s.year === year) ?? allYearSummaries[0];
+
+  const activeRow = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM orders WHERE status IN ('new', 'in_progress', 'ready')",
+  ).first<{ cnt: number }>();
+  const activeOrdersCount = Number(activeRow?.cnt ?? 0);
+
+  const productProfitability = stockSummaries
+    .map((s) => {
+      const agg = selected.prodAgg.get(s.product_id) ?? {
+        jars_sold: 0,
+        revenue_sen: 0,
+        cogs_sen: 0,
+      };
+      const avgCostPerJar =
+        agg.jars_sold > 0
+          ? Math.round(agg.cogs_sen / agg.jars_sold)
+          : s.avg_cost_per_jar_sen !== null && s.avg_cost_per_jar_sen > 0
+            ? s.avg_cost_per_jar_sen
+            : null;
+      const grossProfitPerJar = avgCostPerJar !== null ? s.price_sen - avgCostPerJar : null;
+      const grossMarginPct =
+        grossProfitPerJar !== null && s.price_sen > 0
+          ? Number(((grossProfitPerJar / s.price_sen) * 100).toFixed(1))
+          : null;
+      return {
+        product_id: s.product_id,
+        product_name: s.product_name,
+        selling_price_sen: s.price_sen,
+        avg_cost_per_jar_sen: avgCostPerJar,
+        gross_profit_per_jar_sen: grossProfitPerJar,
+        gross_margin_pct: grossMarginPct,
+        jars_sold: agg.jars_sold,
+        revenue_sen: agg.revenue_sen,
+        cogs_sen: agg.cogs_sen,
+        total_gross_profit_sen: agg.revenue_sen - agg.cogs_sen,
+        ready_stock_qty: s.stock_qty,
+        inventory_value_sen: s.stock_qty === 0 ? 0 : s.stock_value_sen,
+      };
+    })
+    .sort((a, b) => b.jars_sold - a.jars_sold || a.product_name.localeCompare(b.product_name));
+
+  const yearByYear = allYearSummaries.map((y) => ({
+    year: y.year,
+    sales_sen: y.salesSen,
+    money_received_sen: y.moneyReceivedSen,
+    total_costs_sen: y.totalCostsSen,
+    matched_profit_sen: y.matchedProfitSen,
+    profit_margin_pct: y.profitMarginPct,
+  }));
+
+  return c.json({
+    year: selected.year,
+    available_years: availableYears,
+    summary: {
+      sales_sen: selected.salesSen,
+      money_received_sen: selected.moneyReceivedSen,
+      outstanding_sen: selected.outstandingSen,
+      active_orders_count: activeOrdersCount,
+      matched_profit_sen: selected.matchedProfitSen,
+      cash_profit_sen: selected.cashProfitSen,
+      profit_margin_pct: selected.profitMarginPct,
+    },
+    expenses: {
+      cogs_sen: selected.cogsSen,
+      ingredients_purchased_sen: selected.ingredientsPurchasedSen,
+      wastage_sen: selected.wastageSen,
+      labour_sen: selected.labourSen,
+      overhead_sen: selected.overheadSen,
+      order_delivery_cost_sen: selected.orderDeliveryCostSen,
+      other_selling_sen: selected.otherSellingSen,
+    },
+    monthly_series: selected.monthlySeries,
+    year_by_year: yearByYear,
+    products: productProfitability,
+  });
+});

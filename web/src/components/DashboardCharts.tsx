@@ -243,9 +243,114 @@ export type TrendPoint = {
   month: string;
   label: string;
   sales_sen: number;
+  money_received_sen?: number;
   total_costs_sen: number;
   profit_sen: number;
 };
+
+export function MonthlySalesBarChart({ data }: { data: TrendPoint[] }) {
+  const maxVal = Math.max(
+    100,
+    ...data.map((d) => Math.max(d.sales_sen, d.money_received_sen ?? 0)),
+  );
+  const hasAny = data.some((d) => d.sales_sen > 0 || (d.money_received_sen ?? 0) > 0);
+
+  const W = 520;
+  const H = 200;
+  const padL = 52;
+  const padR = 10;
+  const padT = 14;
+  const padB = 26;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+  const slotW = innerW / Math.max(1, data.length);
+  const barW = Math.max(6, Math.min(14, slotW * 0.36));
+  const ticks = [0, 0.5, 1];
+
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <div style={{ display: "flex", gap: 14, fontSize: "0.78rem", color: "var(--muted)" }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span style={{ width: 10, height: 10, borderRadius: 2, background: "#3b82f6" }} />
+          Sales
+        </span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <span style={{ width: 10, height: 10, borderRadius: 2, background: "#10b981" }} />
+          Money Received
+        </span>
+      </div>
+
+      {!hasAny ? (
+        <p className="muted" style={{ padding: "24px 0" }}>
+          No sales or payments recorded for this year yet.
+        </p>
+      ) : (
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          width="100%"
+          role="img"
+          aria-label="12-month sales vs money received bar chart"
+          style={{ display: "block", overflow: "visible" }}
+        >
+          {ticks.map((t) => {
+            const y = padT + innerH * (1 - t);
+            const valRM = Math.round((maxVal * t) / 100);
+            return (
+              <g key={t}>
+                <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#e2eaf3" strokeWidth="1" />
+                <text x={padL - 6} y={y + 3} textAnchor="end" fontSize="9.5" fill="#60758c">
+                  RM{valRM}
+                </text>
+              </g>
+            );
+          })}
+
+          {data.map((d, idx) => {
+            const cx = padL + idx * slotW + slotW / 2;
+            const salesH = (d.sales_sen / maxVal) * innerH;
+            const recv = d.money_received_sen ?? 0;
+            const recvH = (recv / maxVal) * innerH;
+            return (
+              <g key={d.month}>
+                {d.sales_sen > 0 && (
+                  <rect
+                    x={cx - barW - 1}
+                    y={padT + innerH - salesH}
+                    width={barW}
+                    height={salesH}
+                    rx="2"
+                    fill="#3b82f6"
+                  >
+                    <title>
+                      {d.month} — Sales: {formatRM(d.sales_sen)}
+                    </title>
+                  </rect>
+                )}
+                {recv > 0 && (
+                  <rect
+                    x={cx + 1}
+                    y={padT + innerH - recvH}
+                    width={barW}
+                    height={recvH}
+                    rx="2"
+                    fill="#10b981"
+                  >
+                    <title>
+                      {d.month} — Money Received: {formatRM(recv)}
+                    </title>
+                  </rect>
+                )}
+                <text x={cx} y={H - 8} textAnchor="middle" fontSize="9.5" fill="#60758c">
+                  {d.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      )}
+    </div>
+  );
+}
 
 export function SixMonthLineChart({ data }: { data: TrendPoint[] }) {
   const allVals = data.flatMap((d) => [d.sales_sen, d.total_costs_sen, d.profit_sen, 0]);

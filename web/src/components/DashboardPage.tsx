@@ -3,6 +3,7 @@ import { formatRM } from "../lib/money";
 import {
   CostDonutChart,
   DailySalesBarChart,
+  MonthlySalesBarChart,
   SixMonthLineChart,
   type DailyPoint,
   type TrendPoint,
@@ -64,6 +65,39 @@ type DashboardData = {
   negative_alerts: { kind: string; name: string; qty: number; unit: string }[];
 };
 
+type YearlyDashboardData = {
+  year: string;
+  available_years: string[];
+  summary: {
+    sales_sen: number;
+    money_received_sen: number;
+    outstanding_sen: number;
+    active_orders_count: number;
+    matched_profit_sen: number;
+    cash_profit_sen: number;
+    profit_margin_pct: number;
+  };
+  expenses: {
+    cogs_sen: number;
+    ingredients_purchased_sen: number;
+    wastage_sen: number;
+    labour_sen: number;
+    overhead_sen: number;
+    order_delivery_cost_sen: number;
+    other_selling_sen: number;
+  };
+  monthly_series: TrendPoint[];
+  year_by_year: {
+    year: string;
+    sales_sen: number;
+    money_received_sen: number;
+    total_costs_sen: number;
+    matched_profit_sen: number;
+    profit_margin_pct: number;
+  }[];
+  products: DashboardData["products"];
+};
+
 const STATUS_LABELS: Record<string, string> = {
   new: "New",
   in_progress: "In progress",
@@ -84,8 +118,11 @@ function currentMonthMY(): string {
 }
 
 export function DashboardPage() {
+  const [periodMode, setPeriodMode] = useState<"month" | "year">("month");
   const [month, setMonth] = useState(currentMonthMY);
+  const [year, setYear] = useState(() => currentMonthMY().slice(0, 4));
   const [data, setData] = useState<DashboardData | null>(null);
+  const [yearlyData, setYearlyData] = useState<YearlyDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -109,9 +146,28 @@ export function DashboardPage() {
     }
   }
 
+  async function loadYearly(y: string) {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/dashboard/yearly?year=${encodeURIComponent(y)}`);
+      if (!res.ok) throw new Error(`Failed to load yearly dashboard (${res.status})`);
+      const json = (await res.json()) as YearlyDashboardData;
+      setYearlyData(json);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load yearly dashboard");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   useEffect(() => {
-    void loadDashboard(month);
-  }, [month]);
+    if (periodMode === "month") {
+      void loadDashboard(month);
+    } else {
+      void loadYearly(year);
+    }
+  }, [periodMode, month, year]);
 
   function handleDownloadExcel() {
     const params = new URLSearchParams();
@@ -128,15 +184,48 @@ export function DashboardPage() {
           <p className="portal-eyebrow">Overview</p>
           <h2 className="portal-title">Dashboard</h2>
           <p className="portal-sub">
-            Monthly profit, cost breakdown, trends, and Power BI Excel export ({month}).
+            {periodMode === "month"
+              ? `Monthly profit, cost breakdown, trends, and Power BI Excel export (${month}).`
+              : `Full-year & year-by-year profit, cost breakdown, and 12-month trends (${year}).`}
           </p>
         </div>
 
         <div className="toolbar" style={{ alignItems: "end" }}>
-          <label className="field" style={{ minWidth: 150 }}>
-            <span>Month</span>
-            <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
-          </label>
+          <div className="mode-pills" role="tablist" aria-label="Dashboard period">
+            <button
+              type="button"
+              className={`mode-pill ${periodMode === "month" ? "mode-pill-active" : ""}`}
+              onClick={() => setPeriodMode("month")}
+            >
+              Month
+            </button>
+            <button
+              type="button"
+              className={`mode-pill ${periodMode === "year" ? "mode-pill-active" : ""}`}
+              onClick={() => setPeriodMode("year")}
+            >
+              Year
+            </button>
+          </div>
+
+          {periodMode === "month" ? (
+            <label className="field" style={{ minWidth: 150 }}>
+              <span>Month</span>
+              <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
+            </label>
+          ) : (
+            <label className="field" style={{ minWidth: 110 }}>
+              <span>Year</span>
+              <select value={year} onChange={(e) => setYear(e.target.value)}>
+                {(yearlyData?.available_years ?? [year]).map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <button type="button" className="btn btn-primary" onClick={handleDownloadExcel}>
             Download Excel
           </button>
@@ -171,7 +260,281 @@ export function DashboardPage() {
 
       {error && <p className="inline-error">{error}</p>}
 
-      {loading || !data ? (
+      {periodMode === "year" ? (
+        loading || !yearlyData ? (
+          <section className="card">
+            <p className="muted">Loading annual analytics...</p>
+          </section>
+        ) : (
+          <>
+            {/* 4 Headline Annual KPIs */}
+            <div className="kpi-row-4">
+              <div className="kpi-card">
+                <span className="kpi-card-label">Annual Sales ({yearlyData.year})</span>
+                <span className="kpi-card-value">{formatRM(yearlyData.summary.sales_sen)}</span>
+                <span className="kpi-card-sub">customer & settled events</span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-card-label">Money Received</span>
+                <span className="kpi-card-value">
+                  {formatRM(yearlyData.summary.money_received_sen)}
+                </span>
+                <span className="kpi-card-sub">total cash received in {yearlyData.year}</span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-card-label">Outstanding</span>
+                <span className="kpi-card-value">
+                  {formatRM(yearlyData.summary.outstanding_sen)}
+                </span>
+                <span className="kpi-card-sub">still owed for {yearlyData.year}</span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-card-label">Net Profit Margin</span>
+                <span className="kpi-card-value">{yearlyData.summary.profit_margin_pct}%</span>
+                <span className="kpi-card-sub">
+                  {yearlyData.summary.active_orders_count} active orders now
+                </span>
+              </div>
+            </div>
+
+            {/* Matched Annual Profit + Annual Cost Breakdown Donut */}
+            <div className="row-2">
+              <section className="card stack">
+                <div className="section-head" style={{ marginBottom: 0 }}>
+                  <div>
+                    <span className="badge badge-accent">Full Year {yearlyData.year}</span>
+                    <h2 style={{ marginTop: 6, marginBottom: 0 }}>Matched Annual Profit</h2>
+                  </div>
+                  <strong
+                    style={{
+                      fontSize: "1.45rem",
+                      color:
+                        yearlyData.summary.matched_profit_sen >= 0
+                          ? "var(--ok-text)"
+                          : "var(--err-text)",
+                    }}
+                  >
+                    {formatRM(yearlyData.summary.matched_profit_sen)}
+                  </strong>
+                </div>
+                <ul className="mini-list">
+                  <li>
+                    <span>Total Sales ({yearlyData.year})</span>
+                    <strong>{formatRM(yearlyData.summary.sales_sen)}</strong>
+                  </li>
+                  <li>
+                    <span>Cost of jars sold (COGS)</span>
+                    <span>−{formatRM(yearlyData.expenses.cogs_sen)}</span>
+                  </li>
+                  <li>
+                    <span>Wastage (tester bottles + stock loss)</span>
+                    <span>−{formatRM(yearlyData.expenses.wastage_sen)}</span>
+                  </li>
+                  <li>
+                    <span>Direct labour</span>
+                    <span>−{formatRM(yearlyData.expenses.labour_sen)}</span>
+                  </li>
+                  <li>
+                    <span>Production overhead</span>
+                    <span>−{formatRM(yearlyData.expenses.overhead_sen)}</span>
+                  </li>
+                  <li>
+                    <span>Delivery & other selling costs</span>
+                    <span>
+                      −
+                      {formatRM(
+                        yearlyData.expenses.order_delivery_cost_sen +
+                          yearlyData.expenses.other_selling_sen,
+                      )}
+                    </span>
+                  </li>
+                </ul>
+              </section>
+
+              <section className="card stack">
+                <div>
+                  <h2 style={{ marginBottom: 2 }}>Annual Cost Breakdown</h2>
+                  <p className="muted" style={{ fontSize: "0.78rem" }}>
+                    Where your costs went across {yearlyData.year}
+                  </p>
+                </div>
+                <CostDonutChart
+                  slices={[
+                    {
+                      label: "Ingredients & Packaging (COGS)",
+                      valueSen: yearlyData.expenses.cogs_sen,
+                      color: "#2563eb",
+                    },
+                    {
+                      label: "Direct Labour",
+                      valueSen: yearlyData.expenses.labour_sen,
+                      color: "#0ea5e9",
+                    },
+                    {
+                      label: "Production Overhead",
+                      valueSen: yearlyData.expenses.overhead_sen,
+                      color: "#f59e0b",
+                    },
+                    {
+                      label: "Delivery & Selling",
+                      valueSen:
+                        yearlyData.expenses.order_delivery_cost_sen +
+                        yearlyData.expenses.other_selling_sen,
+                      color: "#8b5cf6",
+                    },
+                    {
+                      label: "Wastage",
+                      valueSen: yearlyData.expenses.wastage_sen,
+                      color: "#ef4444",
+                    },
+                  ]}
+                />
+              </section>
+            </div>
+
+            {/* 12-Month Bar Chart + 12-Month Line Chart */}
+            <div className="row-2">
+              <section className="card stack">
+                <div>
+                  <h2 style={{ marginBottom: 2 }}>12-Month Sales vs. Money Received</h2>
+                  <p className="muted" style={{ fontSize: "0.78rem" }}>
+                    Jan – Dec {yearlyData.year} (hover bars for exact RM)
+                  </p>
+                </div>
+                <MonthlySalesBarChart data={yearlyData.monthly_series} />
+              </section>
+
+              <section className="card stack">
+                <div>
+                  <h2 style={{ marginBottom: 2 }}>12-Month Sales, Costs & Profit Trend</h2>
+                  <p className="muted" style={{ fontSize: "0.78rem" }}>
+                    Full-year curve for {yearlyData.year}
+                  </p>
+                </div>
+                <SixMonthLineChart data={yearlyData.monthly_series} />
+              </section>
+            </div>
+
+            {/* Year-by-Year Comparison Table */}
+            <section className="table-card">
+              <div className="table-toolbar">
+                <div>
+                  <strong style={{ fontSize: "0.95rem" }}>Year-by-Year Performance</strong>
+                  <div className="muted" style={{ fontSize: "0.75rem" }}>
+                    Click any year row to view its 12-month breakdown above.
+                  </div>
+                </div>
+              </div>
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Year</th>
+                      <th className="td-num">Sales</th>
+                      <th className="td-num">Money Received</th>
+                      <th className="td-num">Total Costs</th>
+                      <th className="td-num">Matched Profit</th>
+                      <th className="td-num">Profit Margin</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {yearlyData.year_by_year.map((row) => (
+                      <tr
+                        key={row.year}
+                        onClick={() => setYear(row.year)}
+                        style={{
+                          cursor: "pointer",
+                          background: row.year === yearlyData.year ? "var(--accent-soft)" : undefined,
+                        }}
+                      >
+                        <td>
+                          <strong>{row.year}</strong>
+                        </td>
+                        <td className="td-num">{formatRM(row.sales_sen)}</td>
+                        <td className="td-num">{formatRM(row.money_received_sen)}</td>
+                        <td className="td-num">{formatRM(row.total_costs_sen)}</td>
+                        <td
+                          className="td-num"
+                          style={{
+                            color: row.matched_profit_sen >= 0 ? "var(--ok-text)" : "var(--err-text)",
+                          }}
+                        >
+                          <strong>{formatRM(row.matched_profit_sen)}</strong>
+                        </td>
+                        <td className="td-num">{row.profit_margin_pct}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Full-Year Product Profitability */}
+            <section className="table-card">
+              <div className="table-toolbar">
+                <div>
+                  <strong style={{ fontSize: "0.95rem" }}>
+                    Product Profitability & Best Sellers ({yearlyData.year})
+                  </strong>
+                  <div className="muted" style={{ fontSize: "0.75rem" }}>
+                    Full-year jars sold, revenue, and gross profit per jar.
+                  </div>
+                </div>
+              </div>
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Product</th>
+                      <th className="td-num">Price</th>
+                      <th className="td-num">Avg Cost</th>
+                      <th className="td-num">Gross / Jar</th>
+                      <th className="td-num">Jars Sold ({yearlyData.year})</th>
+                      <th className="td-num">Annual Sales</th>
+                      <th className="td-num">Ready-stock</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {yearlyData.products.map((p) => (
+                      <tr key={p.product_id} style={{ cursor: "default" }}>
+                        <td>
+                          <strong>{p.product_name}</strong>
+                        </td>
+                        <td className="td-num">{formatRM(p.selling_price_sen)}</td>
+                        <td className="td-num">
+                          {p.avg_cost_per_jar_sen !== null
+                            ? formatRM(p.avg_cost_per_jar_sen)
+                            : "—"}
+                        </td>
+                        <td className="td-num">
+                          {p.gross_profit_per_jar_sen !== null ? (
+                            <>
+                              <strong>{formatRM(p.gross_profit_per_jar_sen)}</strong>
+                              {p.gross_margin_pct !== null && (
+                                <span className="muted" style={{ fontSize: "0.75rem" }}>
+                                  {" "}
+                                  ({p.gross_margin_pct}%)
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="td-num">
+                          <strong>{p.jars_sold}</strong>
+                        </td>
+                        <td className="td-num">{formatRM(p.revenue_sen)}</td>
+                        <td className="td-num">{p.ready_stock_qty} jars</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        )
+      ) : loading || !data ? (
         <section className="card">
           <p className="muted">Loading monthly analytics...</p>
         </section>
