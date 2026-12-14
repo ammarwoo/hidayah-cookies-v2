@@ -1,4 +1,6 @@
 -- Wipes all business records while keeping schema & the system Walk-in sale customer.
+DELETE FROM daily_production_allocations;
+DELETE FROM daily_production_runs;
 DELETE FROM payments;
 DELETE FROM stock_movements;
 DELETE FROM production_batch_items;
