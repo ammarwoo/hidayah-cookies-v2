@@ -39,6 +39,13 @@ export function accessAuth(options: AccessOptions = {}) {
     const env = c.env;
     const allowed = env.ALLOWED_EMAIL ? normalizeEmail(env.ALLOWED_EMAIL) : "";
 
+    // Public portfolio/demo environment: ONLY active on the separate demo Worker
+    // where ENVIRONMENT === "demo" (isolated D1 database with dummy data).
+    if (env.ENVIRONMENT === "demo") {
+      c.set("email", "Demo Mode (Portfolio)");
+      return next();
+    }
+
     // Local development bypass: ONLY active when ENVIRONMENT === "development".
     // Never active in production even if ACCESS_* vars are missing.
     if (env.ENVIRONMENT === "development" && env.DEV_EMAIL) {

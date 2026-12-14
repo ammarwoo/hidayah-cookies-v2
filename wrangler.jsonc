@@ -38,5 +38,28 @@
   "observability": {
     "enabled": true,
     "traces": { "enabled": true }
+  },
+
+  // Separate public portfolio/demo Worker with isolated D1 database (1-year dummy data)
+  "env": {
+    "demo": {
+      "name": "hidayah-cookies-demo",
+      "workers_dev": true,
+      "preview_urls": false,
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "hidayah-cookies-demo",
+          "database_id": "db18f82d-f2f0-475f-a96c-5e5164397424",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "vars": {
+        "ENVIRONMENT": "demo",
+        "ALLOWED_EMAIL": "demo@hidayahcookies.local",
+        "ACCESS_TEAM_DOMAIN": "",
+        "ACCESS_AUD": ""
+      }
+    }
   }
 }
